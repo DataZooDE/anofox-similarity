@@ -12,7 +12,7 @@ tolerances, spans, scales and gates combine: [quantities and bounds](../concepts
 
 **`quantity_units()`**: the built-in, read-only units seed. It returns `symbol, alias
 VARCHAR[], dimension, factor, offset, base_unit` (base = value × factor + offset). It covers SI
-units with prefixes, time (s … year, weeks/Wochen, days/Tage), temperature (K, °C, °F), sound
+units with prefixes, mass (including imperial `lb`, alias `lbs`, Rec 20 `LBR`), pressure (including imperial `psi`, alias `PSI`, Rec 20 `PS`), time (s … year, weeks/Wochen, days/Tage), temperature (K, °C, °F), sound
 level (dB(A)), percent/ppm, counts (cycles/Zyklen, pcs), data and data rates, and ISO-4217
 currencies. Currencies have `factor` NULL and are never converted.
 

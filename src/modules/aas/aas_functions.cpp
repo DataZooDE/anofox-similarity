@@ -431,23 +431,44 @@ void AasQualityFun(DataChunk &args, ExpressionState &, Vector &result) {
 			result.SetValue(row, Value(result.GetType()));
 			continue;
 		}
-		auto read = reader.Read(args, row);
+		ReadResult read;
+		bool parse_failed = false;
+		try {
+			read = reader.Read(args, row);
+		} catch (std::exception &) {
+			parse_failed = true;
+		}
 		vector<Value> rows;
-		for (auto &q : AssessAasQuality(read.environment, read.mapping)) {
-			auto share = q.n_values ? Value::DOUBLE(double(q.n_with_semantic_id) / double(q.n_values))
-			                        : Value(LogicalType::DOUBLE);
-			rows.push_back(Value::STRUCT({{"tree_id", Text(q.tree_id)},
-			                              {"submodel_id", Text(q.submodel_id)},
-			                              {"submodel", Text(q.submodel)},
-			                              {"kind", Text(q.kind)},
-			                              {"n_values", Value::BIGINT(int64_t(q.n_values))},
-			                              {"n_with_semantic_id", Value::BIGINT(int64_t(q.n_with_semantic_id))},
-			                              {"semantic_id_share", share},
-			                              {"n_missing_concept_description", Value::BIGINT(int64_t(q.n_missing_concept_description))},
-			                              {"n_unresolved_units", Value::BIGINT(int64_t(q.n_unresolved_units))},
-			                              {"n_unparseable", Value::BIGINT(int64_t(q.n_unparseable))},
-			                              {"n_mixed_releases", Value::BIGINT(int64_t(q.n_mixed_releases))},
-			                              {"n_issues", Value::BIGINT(int64_t(q.n_issues))}}));
+		if (parse_failed) {
+			rows.push_back(Value::STRUCT({{"tree_id", Value(LogicalType::VARCHAR)},
+			                              {"submodel_id", Value(LogicalType::VARCHAR)},
+			                              {"submodel", Value("parse_error")},
+			                              {"kind", Value("parse_error")},
+			                              {"n_values", Value::BIGINT(0)},
+			                              {"n_with_semantic_id", Value::BIGINT(0)},
+			                              {"semantic_id_share", Value(LogicalType::DOUBLE)},
+			                              {"n_missing_concept_description", Value::BIGINT(0)},
+			                              {"n_unresolved_units", Value::BIGINT(0)},
+			                              {"n_unparseable", Value::BIGINT(0)},
+			                              {"n_mixed_releases", Value::BIGINT(0)},
+			                              {"n_issues", Value::BIGINT(1)}}));
+		} else {
+			for (auto &q : AssessAasQuality(read.environment, read.mapping)) {
+				auto share = q.n_values ? Value::DOUBLE(double(q.n_with_semantic_id) / double(q.n_values))
+				                        : Value(LogicalType::DOUBLE);
+				rows.push_back(Value::STRUCT({{"tree_id", Text(q.tree_id)},
+				                              {"submodel_id", Text(q.submodel_id)},
+				                              {"submodel", Text(q.submodel)},
+				                              {"kind", Text(q.kind)},
+				                              {"n_values", Value::BIGINT(int64_t(q.n_values))},
+				                              {"n_with_semantic_id", Value::BIGINT(int64_t(q.n_with_semantic_id))},
+				                              {"semantic_id_share", share},
+				                              {"n_missing_concept_description", Value::BIGINT(int64_t(q.n_missing_concept_description))},
+				                              {"n_unresolved_units", Value::BIGINT(int64_t(q.n_unresolved_units))},
+				                              {"n_unparseable", Value::BIGINT(int64_t(q.n_unparseable))},
+				                              {"n_mixed_releases", Value::BIGINT(int64_t(q.n_mixed_releases))},
+				                              {"n_issues", Value::BIGINT(int64_t(q.n_issues))}}));
+			}
 		}
 		result.SetValue(row, Value::LIST(QualityType(), std::move(rows)));
 	}
@@ -472,7 +493,9 @@ void RegisterAasQuality(ExtensionLoader &loader) {
 	    "n_missing_concept_description, n_unresolved_units (numbers whose unit is unknown), n_unparseable (bad_value), "
 	    "n_mixed_releases (concepts referenced in more than one dictionary release in the input), n_issues (aas_issues "
 	    "findings except unmapped_text, which n_values - n_with_semantic_id already counts)). The "
-	    "counts come from the same reading as aas_to_trees and aas_issues. unit_table as in parse_quantity.",
+	    "counts come from the same reading as aas_to_trees and aas_issues. Malformed inputs emit a single parse_error "
+	    "row (submodel = 'parse_error', kind = 'parse_error', n_issues = 1) rather than aborting a batch or glob. "
+	    "unit_table as in parse_quantity.",
 	    AAS_CATEGORIES};
 	spec.special_null_handling = true;
 	auto any = LogicalType::ANY;

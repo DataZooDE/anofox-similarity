@@ -817,8 +817,8 @@ AttrMatch MatchAttr(const KAttr &x, const KItem &c, const Options &o) {
 		auto relation = KeyRelationOf(x, y);
 		if (relation == KeyRelation::DIFFERENT) {
 			// a different dictionary property: a hard gate, like the dimension
-			bool comparable = x.category.empty() ? y.category.empty() && !x.dimension.empty() && x.dimension == y.dimension
-			                                     : !y.category.empty();
+			bool comparable =
+			    (x.category.empty() == y.category.empty()) && !x.dimension.empty() && x.dimension == y.dimension;
 			if (comparable && !key_conflict) {
 				key_conflict = &y;
 			}

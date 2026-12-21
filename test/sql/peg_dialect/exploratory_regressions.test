@@ -317,8 +317,8 @@ SELECT floor FROM (SIMILARITY FLOOR ON "q vecs"."a.b");
 
 statement ok
 CREATE TABLE r_units AS
-SELECT 'psi' AS symbol, NULL::VARCHAR[] AS alias, NULL::VARCHAR[] AS unit_id,
-       'pressure' AS dimension, 6894.757293168 AS factor, 0.0 AS "offset";
+SELECT 'ksi' AS symbol, NULL::VARCHAR[] AS alias, NULL::VARCHAR[] AS unit_id,
+       'pressure' AS dimension, 6894757.293168 AS factor, 0.0 AS "offset";
 
 statement ok
 CREATE TABLE r_attrs AS
@@ -328,19 +328,19 @@ SELECT 'T1' AS tree_id, 'N1' AS node_id, 'A1' AS attr_id, 'pressure' AS name,
 
 query IT
 SELECT count(*), bool_and(satisfied)
-FROM (AAS FIND '0173-1#02-BAA201#008' SATISFYING 'at least 250 psi' UNITS r_units IN r_attrs);
+FROM (AAS FIND '0173-1#02-BAA201#008' SATISFYING 'at least 0.25 ksi' UNITS r_units IN r_attrs);
 ----
 1	true
 
 query IT
 SELECT count(*), bool_and(satisfied)
-FROM (AAS FIND '0173-1#02-BAA201#008' SATISFYING 'at least 250 psi' LANG 'en' UNITS r_units IN r_attrs);
+FROM (AAS FIND '0173-1#02-BAA201#008' SATISFYING 'at least 0.25 ksi' LANG 'en' UNITS r_units IN r_attrs);
 ----
 1	true
 
 query T
 SELECT sql LIKE '%attrs_satisfying%' AND sql LIKE '%unit_table%' AND sql NOT LIKE '%(SELECT %'
-FROM (AAS SQL FIND '0173-1#02-BAA201#008' SATISFYING 'at least 250 psi' UNITS r_units IN r_attrs);
+FROM (AAS SQL FIND '0173-1#02-BAA201#008' SATISFYING 'at least 0.25 ksi' UNITS r_units IN r_attrs);
 ----
 true
 
@@ -535,3 +535,133 @@ query R
 SELECT (SIMILARITY SATISFIES '80.5 °C' FOR 'max. 80 °C' WITH (tol := 0, soft_band := 0)).score;
 ----
 0.0
+
+# ============================================================================
+# P2-3: Flexible clause ordering in CLASSIFY, COVER LSH, and CLUSTER
+# ============================================================================
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY CLASSIFY cls_items TO CATALOGUE cls_cat TOP 1 USING CENTROID
+);
+----
+2
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY CLASSIFY cls_items TO CATALOGUE cls_cat WITH (temperature := 0.5) USING CENTROID TOP 1
+);
+----
+2
+
+statement ok
+CREATE TABLE p2_lsh_feats AS
+SELECT * FROM (VALUES
+    ('E1', 'f1', 1.0::DOUBLE), ('E1', 'f2', 1.0::DOUBLE),
+    ('E2', 'f1', 1.0::DOUBLE), ('E2', 'f3', 1.0::DOUBLE)
+) t(entity_id, feature_id, weight);
+
+statement ok
+CREATE TABLE p2_lsh_idx AS
+SELECT * FROM minhash_index(feature_table := 'p2_lsh_feats', num_hashes := 64);
+
+statement ok
+CREATE TABLE p2_lsh_bands AS
+SELECT * FROM minhash_bands('p2_lsh_idx');
+
+statement ok
+CREATE TABLE p2_lsh_q AS
+SELECT 'Q1' AS query_id, 'f1' AS feature_id, 1.0::DOUBLE AS weight
+UNION ALL SELECT 'Q1', 'f2', 1.0::DOUBLE;
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx TOP 5 USING LSH CONTAINMENT
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'containment')
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx TOP 5 USING LSH JACCARD (THRESHOLD 0.5)
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'jaccard', threshold := 0.5)
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx TOP 5 (BANDS p2_lsh_bands) USING LSH JACCARD (THRESHOLD 0.5)
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'jaccard', threshold := 0.5, bands_table := 'p2_lsh_bands')
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx USING LSH JACCARD (THRESHOLD 0.5) (BANDS p2_lsh_bands) TOP 5
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'jaccard', threshold := 0.5, bands_table := 'p2_lsh_bands')
+);
+----
+0
+
+statement ok
+CREATE TABLE p2_pairs (a VARCHAR, b VARCHAR, s DOUBLE);
+
+statement ok
+INSERT INTO p2_pairs VALUES ('X', 'Y', 0.9), ('Y', 'Z', 0.5);
+
+query II
+SELECT count(*), count(DISTINCT cluster_id)
+FROM (SIMILARITY CLUSTER p2_pairs THRESHOLD 0.8 (a, b, SCORE s));
+----
+3	2
+
+# ============================================================================
+# P2-5: Scalar SIMILARITY FUSE optional modalities default to NULL
+# ============================================================================
+
+query I
+SELECT len(SIMILARITY FUSE (
+    STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+    TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384]
+) WEIGHTS (STRUCTURAL 0.5, TEXTUAL 0.5));
+----
+768
+
+query T
+SELECT SIMILARITY FUSE (
+    STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+    TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384]
+) WEIGHTS (STRUCTURAL 0.5, TEXTUAL 0.5)
+= SIMILARITY FUSE (
+    STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+    TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384],
+    TRANSACTIONAL NULL::FLOAT[128]
+) WEIGHTS (STRUCTURAL 0.5, TEXTUAL 0.5);
+----
+true
+
+# ============================================================================
+# P2-8a: Built-in lb and psi units in SIMILARITY QUANTITY & SHOW SIMILARITY UNITS
+# ============================================================================
+
+query RT
+SELECT round((SIMILARITY QUANTITY '10 lb').lo, 4), (SIMILARITY QUANTITY '10 lb').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round((SIMILARITY QUANTITY '250 psi').lo, 2), (SIMILARITY QUANTITY '250 psi').dimension;
+----
+1723689.32	pressure
+
+query I
+SELECT count(*) FROM (SHOW SIMILARITY UNITS) WHERE symbol IN ('lb', 'psi');
+----
+2

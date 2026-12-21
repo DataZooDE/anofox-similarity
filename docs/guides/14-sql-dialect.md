@@ -309,6 +309,8 @@ exist. Use the portable functions directly (or export queries via `SIMILARITY <V
 - **DuckDB 2.0 `JOIN ... NEAREST k BY SIMILARITY` self-join pitfall:** A trailing `WHERE a.id <> b.id` runs *after* `NEAREST k`, dropping the self-match and returning only `k - 1` rows. Pre-filter the right side (as in the `mat_sets` example above), and write `NEAREST k BY SIMILARITY (SIMILARITY SCORE ...)` rather than bare `SIMILARITY(a, b)` tuple syntax.
 - **`SAP BOM` column name:** `SIMILARITY ERP SAP BOM` returns `qty`; alias it as `qty AS quantity` before feeding the result into `BOM CONVERT ... TO COMPONENTS` or `bom_items`.
 - **Quoted identifiers:** Double-quoted table and column names with spaces, punctuation, or dots (`"my bom"`, `"a.b"`, `s1."a.b"`, `memory.s1.tbl.col`) are preserved end to end across grammar rules and catalog validation.
+- **Flexible clause order & optional fusion modalities:** `SIMILARITY CLASSIFY`, `COVER ... IN INDEX` (LSH), and `SIMILARITY CLUSTER` accept their optional clauses in any order (duplicate clauses are rejected). Scalar `SIMILARITY FUSE` accepts any non-empty subset of `STRUCTURAL`, `TEXTUAL`, and `TRANSACTIONAL`, substituting `CAST(NULL AS FLOAT[256|384|128])` for omitted modalities.
+- **Generic string and vector metrics:** Use stock DuckDB functions (`array_cosine_similarity`, `levenshtein`, `jaro_winkler_similarity`) directly; the dialect covers `anofox_similarity`'s domain functions only.
 
 ## Troubleshooting
 

@@ -24,6 +24,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -976,8 +977,18 @@ unique_ptr<ParsedExpression> BuildSimilarityFuseExpr(PEGTransformer &transformer
 			x_expr = std::move(val);
 		}
 	}
-	if (!s_expr || !t_expr || !x_expr) {
-		throw ParserException("SIMILARITY FUSE: requires STRUCTURAL, TEXTUAL, and TRANSACTIONAL arguments");
+	if (!s_expr && !t_expr && !x_expr) {
+		throw ParserException(
+		    "SIMILARITY FUSE: requires at least one of STRUCTURAL, TEXTUAL, or TRANSACTIONAL arguments");
+	}
+	if (!s_expr) {
+		s_expr = make_uniq<CastExpression>(LogicalType::ARRAY(LogicalType::FLOAT, 256), ConstantExpression::Null());
+	}
+	if (!t_expr) {
+		t_expr = make_uniq<CastExpression>(LogicalType::ARRAY(LogicalType::FLOAT, 384), ConstantExpression::Null());
+	}
+	if (!x_expr) {
+		x_expr = make_uniq<CastExpression>(LogicalType::ARRAY(LogicalType::FLOAT, 128), ConstantExpression::Null());
 	}
 	auto &w_inner = PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(lp.GetChild(4)));
 	auto w_items = PEGTransformerFactory::ExtractParseResultsFromList(w_inner);
@@ -1716,33 +1727,44 @@ arena_ptr<TransformResultValue> TransformSimilarityCoverLshExpr(PEGTransformer &
 	args.emplace_back(ConstantExpression::String(q_table));
 	args.emplace_back(ConstantExpression::String(idx_table));
 
-	auto &bands_opt = lp.Child<OptionalParseResult>(8);
+	bool has_bands = false;
+	bool has_using = false;
+	bool has_top = false;
 	string bands_table;
-	if (bands_opt.HasResult()) {
-		auto &inner =
-		    PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(bands_opt.GetResult())).Cast<ListParseResult>();
-		bands_table = MakeQualifiedNameSql(transformer, inner.GetChild(1));
-	}
-
 	string mode;
 	unique_ptr<ParsedExpression> threshold;
-	auto &using_opt = lp.Child<OptionalParseResult>(9);
-	if (using_opt.HasResult()) {
-		auto &up = UnwrapNode(using_opt.GetResult()).Cast<ListParseResult>();
-		mode = (ExtractFirstToken(up.GetChild(2)) == "JACCARD") ? "jaccard" : "containment";
-		auto &th_opt = up.Child<OptionalParseResult>(3);
-		if (th_opt.HasResult()) {
-			auto &inner =
-			    PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(th_opt.GetResult())).Cast<ListParseResult>();
-			threshold = transformer.Transform<unique_ptr<ParsedExpression>>(inner, 1);
+	unique_ptr<ParsedExpression> k_expr;
+
+	auto &opts_opt = lp.Child<OptionalParseResult>(8);
+	if (opts_opt.HasResult()) {
+		for (auto &item : opts_opt.GetResult().Cast<RepeatParseResult>().GetChildren()) {
+			auto &node = UnwrapNode(item.get());
+			const string head = ExtractFirstToken(node);
+			if (head == "USING") {
+				CheckNoDuplicateClause(has_using, "USING", "COVER FROM ... IN INDEX");
+				auto &up = node.Cast<ListParseResult>();
+				mode = (ExtractFirstToken(up.GetChild(2)) == "JACCARD") ? "jaccard" : "containment";
+				auto &th_opt = up.Child<OptionalParseResult>(3);
+				if (th_opt.HasResult()) {
+					auto &inner =
+					    PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(th_opt.GetResult())).Cast<ListParseResult>();
+					threshold = transformer.Transform<unique_ptr<ParsedExpression>>(inner, 1);
+				}
+			} else if (head == "TOP") {
+				CheckNoDuplicateClause(has_top, "TOP", "COVER FROM ... IN INDEX");
+				k_expr = transformer.Transform<unique_ptr<ParsedExpression>>(node.Cast<ListParseResult>(), 1);
+			} else if (head == "(") {
+				CheckNoDuplicateClause(has_bands, "BANDS", "COVER FROM ... IN INDEX");
+				auto &inner = PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(node)).Cast<ListParseResult>();
+				bands_table = MakeQualifiedNameSql(transformer, inner.GetChild(1));
+			} else {
+				throw ParserException("COVER FROM ... IN INDEX: unexpected clause '%s'", head);
+			}
 		}
 	}
 
-	auto &top_opt = lp.Child<OptionalParseResult>(10);
-	if (top_opt.HasResult()) {
-		args.push_back(NamedArg(
-		    "k",
-		    transformer.Transform<unique_ptr<ParsedExpression>>(UnwrapNode(top_opt.GetResult()).Cast<ListParseResult>(), 1)));
+	if (k_expr) {
+		args.push_back(NamedArg("k", std::move(k_expr)));
 	}
 	if (!mode.empty()) {
 		args.push_back(NamedStrArg("mode", mode));
@@ -2128,19 +2150,43 @@ arena_ptr<TransformResultValue> TransformSimilarityClassifyAtomExpr(PEGTransform
 	vector<FunctionArgument> args;
 	args.push_back(NamedStrArg("items_table", MakeQualifiedNameSql(transformer, lp.GetChild(3))));
 	args.push_back(NamedStrArg("catalogue_table", MakeQualifiedNameSql(transformer, lp.GetChild(6))));
-	auto &using_opt = lp.Child<OptionalParseResult>(7);
-	if (using_opt.HasResult()) {
-		auto &up = UnwrapNode(using_opt.GetResult()).Cast<ListParseResult>();
-		const string head = ExtractFirstToken(up.GetChild(1));
-		args.push_back(NamedStrArg("mode", (head == "LATE") ? "late_interaction" : "centroid"));
+	bool has_using = false;
+	bool has_top = false;
+	bool has_with = false;
+	string mode;
+	unique_ptr<ParsedExpression> top_expr;
+	vector<FunctionArgument> with_opts;
+
+	auto &opts_opt = lp.Child<OptionalParseResult>(7);
+	if (opts_opt.HasResult()) {
+		for (auto &item : opts_opt.GetResult().Cast<RepeatParseResult>().GetChildren()) {
+			auto &node = UnwrapNode(item.get()).Cast<ListParseResult>();
+			const string head = ExtractFirstToken(node.GetChild(0));
+			if (head == "USING") {
+				CheckNoDuplicateClause(has_using, "USING", "SIMILARITY CLASSIFY");
+				mode = (ExtractFirstToken(node.GetChild(1)) == "LATE") ? "late_interaction" : "centroid";
+			} else if (head == "TOP") {
+				CheckNoDuplicateClause(has_top, "TOP", "SIMILARITY CLASSIFY");
+				top_expr = transformer.Transform<unique_ptr<ParsedExpression>>(node, 1);
+			} else if (head == "WITH") {
+				CheckNoDuplicateClause(has_with, "WITH", "SIMILARITY CLASSIFY");
+				auto &inner = PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(node.GetChild(1)));
+				for (auto &op : PEGTransformerFactory::ExtractParseResultsFromList(inner)) {
+					with_opts.push_back(transformer.Transform<FunctionArgument>(op.get()));
+				}
+			} else {
+				throw ParserException("SIMILARITY CLASSIFY: unexpected clause '%s'", head);
+			}
+		}
 	}
-	auto &top_opt = lp.Child<OptionalParseResult>(8);
-	if (top_opt.HasResult()) {
-		args.push_back(NamedArg(
-		    "top",
-		    transformer.Transform<unique_ptr<ParsedExpression>>(UnwrapNode(top_opt.GetResult()).Cast<ListParseResult>(), 1)));
+
+	if (!mode.empty()) {
+		args.push_back(NamedStrArg("mode", mode));
 	}
-	AppendArgs(args, TransformOptWithOptions(transformer, lp.Child<OptionalParseResult>(9)));
+	if (top_expr) {
+		args.push_back(NamedArg("top", std::move(top_expr)));
+	}
+	AppendArgs(args, std::move(with_opts));
 	return transformer.MakeResult<unique_ptr<SelectStatement>>(
 	    MakeTableFunctionSelect("classify_to_catalogue", std::move(args), is_sql));
 }
@@ -2442,26 +2488,47 @@ arena_ptr<TransformResultValue> TransformSimilarityClusterAtomExpr(PEGTransforme
 	vector<FunctionArgument> args;
 	args.emplace_back(ConstantExpression::String(MakeQualifiedNameSql(transformer, lp.GetChild(3))));
 
+	bool has_cols = false;
+	bool has_threshold = false;
+	bool has_with = false;
 	string left_col;
 	string right_col;
 	string score_col;
-	auto &cols_opt = lp.Child<OptionalParseResult>(4);
-	if (cols_opt.HasResult()) {
-		auto &inner =
-		    PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(cols_opt.GetResult())).Cast<ListParseResult>();
-		left_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 0)));
-		right_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 2)));
-		auto &sc_opt = inner.Child<OptionalParseResult>(3);
-		if (sc_opt.HasResult()) {
-			auto &sp = UnwrapNode(sc_opt.GetResult()).Cast<ListParseResult>();
-			score_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(sp, 2)));
+	unique_ptr<ParsedExpression> threshold_expr;
+	vector<FunctionArgument> with_opts;
+
+	auto &opts_opt = lp.Child<OptionalParseResult>(4);
+	if (opts_opt.HasResult()) {
+		for (auto &item : opts_opt.GetResult().Cast<RepeatParseResult>().GetChildren()) {
+			auto &node = UnwrapNode(item.get());
+			const string head = ExtractFirstToken(node);
+			if (head == "THRESHOLD") {
+				CheckNoDuplicateClause(has_threshold, "THRESHOLD", "SIMILARITY CLUSTER");
+				threshold_expr = transformer.Transform<unique_ptr<ParsedExpression>>(node.Cast<ListParseResult>(), 1);
+			} else if (head == "WITH") {
+				CheckNoDuplicateClause(has_with, "WITH", "SIMILARITY CLUSTER");
+				auto &inner =
+				    PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(node.Cast<ListParseResult>().GetChild(1)));
+				for (auto &op : PEGTransformerFactory::ExtractParseResultsFromList(inner)) {
+					with_opts.push_back(transformer.Transform<FunctionArgument>(op.get()));
+				}
+			} else if (head == "(") {
+				CheckNoDuplicateClause(has_cols, "columns", "SIMILARITY CLUSTER");
+				auto &inner = PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(node)).Cast<ListParseResult>();
+				left_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 0)));
+				right_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 2)));
+				auto &sc_opt = inner.Child<OptionalParseResult>(3);
+				if (sc_opt.HasResult()) {
+					auto &sp = UnwrapNode(sc_opt.GetResult()).Cast<ListParseResult>();
+					score_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(sp, 2)));
+				}
+			} else {
+				throw ParserException("SIMILARITY CLUSTER: unexpected clause '%s'", head);
+			}
 		}
 	}
-	auto &th_opt = lp.Child<OptionalParseResult>(5);
-	if (th_opt.HasResult()) {
-		args.push_back(NamedArg(
-		    "threshold",
-		    transformer.Transform<unique_ptr<ParsedExpression>>(UnwrapNode(th_opt.GetResult()).Cast<ListParseResult>(), 1)));
+	if (threshold_expr) {
+		args.push_back(NamedArg("threshold", std::move(threshold_expr)));
 	}
 	if (!left_col.empty()) {
 		args.push_back(NamedStrArg("left_col", left_col));
@@ -2470,7 +2537,7 @@ arena_ptr<TransformResultValue> TransformSimilarityClusterAtomExpr(PEGTransforme
 	if (!score_col.empty()) {
 		args.push_back(NamedStrArg("score_col", score_col));
 	}
-	AppendArgs(args, TransformOptWithOptions(transformer, lp.Child<OptionalParseResult>(6)));
+	AppendArgs(args, std::move(with_opts));
 	return transformer.MakeResult<unique_ptr<SelectStatement>>(
 	    MakeTableFunctionSelect("cluster_matches", std::move(args), is_sql));
 }
@@ -3414,8 +3481,10 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityCoverLshUsing <- 'USING' 'LSH' ('CONTAINMENT' / 'JACCARD') SimilarityLshThresholdOpt?"));
 	c.push_back(GrammarChange::AddRule(
+	    "SimilarityCoverLshOpt <- SimilarityLshBandsOpt / SimilarityCoverLshUsing / SimilarityTopClause"));
+	c.push_back(GrammarChange::AddRule(
 	    "SimilarityCoverLsh <- 'SIMILARITY'? 'COVER' SimilaritySqlFlag? 'FROM' QualifiedName 'IN' 'INDEX' QualifiedName "
-	    "SimilarityLshBandsOpt? SimilarityCoverLshUsing? SimilarityTopClause?",
+	    "SimilarityCoverLshOpt*",
 	    MakeFinalizeProcess<TransformSimilarityCoverLshExpr>));
 
 	c.push_back(GrammarChange::AddRule(
@@ -3474,9 +3543,12 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	//----------------------------------------------------------------------//
 	// Tier 4: Classification & Vocabulary Review (SelectAtom)
 	//----------------------------------------------------------------------//
+	c.push_back(GrammarChange::AddRule("SimilarityClassifyUsing <- SimilarityUsingMode"));
+	c.push_back(GrammarChange::AddRule(
+	    "SimilarityClassifyOpt <- SimilarityClassifyUsing / SimilarityTopClause / SimilarityWithOptions"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityClassifyAtom <- 'SIMILARITY' 'CLASSIFY' SimilaritySqlFlag? QualifiedName 'TO' 'CATALOGUE' "
-	    "QualifiedName SimilarityUsingMode? SimilarityTopClause? SimilarityWithOptions?",
+	    "QualifiedName SimilarityClassifyOpt*",
 	    MakeFinalizeProcess<TransformSimilarityClassifyAtomExpr>));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityFloorAtom <- 'SIMILARITY' 'FLOOR' SimilaritySqlFlag? 'ON' SimilarityTableColRef SimilarityWithOptions?",
@@ -3549,8 +3621,9 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityClusterCols <- Parens(ColLabelOrString ',' ColLabelOrString SimilarityClusterScoreOpt?)"));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityClusterAtom <- 'SIMILARITY' 'CLUSTER' SimilaritySqlFlag? QualifiedName SimilarityClusterCols? "
-	    "SimilarityThresholdClause? SimilarityWithOptions?",
+	    "SimilarityClusterOpt <- SimilarityClusterCols / SimilarityThresholdClause / SimilarityWithOptions"));
+	c.push_back(GrammarChange::AddRule(
+	    "SimilarityClusterAtom <- 'SIMILARITY' 'CLUSTER' SimilaritySqlFlag? QualifiedName SimilarityClusterOpt*",
 	    MakeFinalizeProcess<TransformSimilarityClusterAtomExpr>));
 
 	//----------------------------------------------------------------------//

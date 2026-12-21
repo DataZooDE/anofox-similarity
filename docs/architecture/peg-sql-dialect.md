@@ -148,7 +148,7 @@ Every function in [`API_REFERENCE.md`](../API_REFERENCE.md) maps to one of seven
 | `SIMILARITY TREE MULTISET nodes` | `tree_multiset(...)` |
 | `SIMILARITY TREE FROM JSON json [ID id] [LANG l] [UNITS u]` | `tree_from_json(...)` |
 | `SIMILARITY COMPONENTS pairs` | `connected_components(...)` |
-| `SIMILARITY FUSE (STRUCTURAL s, TEXTUAL t, TRANSACTIONAL x) WEIGHTS (<ws, wt, wx> \| STRUCTURAL ws, ...)` | `fuse_embeddings(...)` (named weights default omitted modalities to `0.0`) |
+| `SIMILARITY FUSE (STRUCTURAL s, TEXTUAL t, TRANSACTIONAL x) WEIGHTS (<ws, wt, wx> \| STRUCTURAL ws, ...)` | `fuse_embeddings(...)` (any non-empty modality subset accepted; omitted modalities become `CAST(NULL AS FLOAT[256\|384\|128])`; named weights default omitted modalities to `0.0`) |
 | `SIMILARITY EMBED text [USING provider [CONFIG cfg]]` | `embed_text(...)` / `embedding_backend(...)` |
 | `SIMILARITY SEMANTIC KEY id [KEEP VERSION]` | `semantic_key(...)` |
 | `SIMILARITY AAS B64URL id` | `aas_id_b64url(...)` |
@@ -184,7 +184,7 @@ Every function in [`API_REFERENCE.md`](../API_REFERENCE.md) maps to one of seven
 |---|---|
 | `[SIMILARITY] COVER [SQL] ENTITY id IN tbl [(ent, feat [, WEIGHT w \| UNWEIGHTED])] [USING CONTAINMENT \| JACCARD \| TVERSKY [(ALPHA a, BETA b)]] [TOP k] [WITH (...)]` | `find_covering_entities(...)` |
 | `[SIMILARITY] COVER [SQL] FEATURES map_expr IN tbl [(...)] [USING ...] [TOP k] [WITH (...)]` | `find_covering_entities_for(...)` |
-| `[SIMILARITY] COVER [SQL] FROM q_tbl IN INDEX idx_tbl [(BANDS b_tbl)] [USING LSH CONTAINMENT \| LSH JACCARD [(THRESHOLD t)]] [TOP k]` | `find_covering_entities_lsh(...)` |
+| `[SIMILARITY] COVER [SQL] FROM q_tbl IN INDEX idx_tbl [(BANDS b_tbl)] [USING LSH CONTAINMENT \| LSH JACCARD [(THRESHOLD t)]] [TOP k]` | `find_covering_entities_lsh(...)` (optional clauses accepted in any order; duplicates rejected) |
 | `[SIMILARITY] COVER [SQL] TREES <id \| (id1, ...)> [FROM qn [(ATTRS qa \| NO ATTRS)]] [AGAINST cn [(ATTRS ca \| NO ATTRS, INDEX idx)]] [CANDIDATES (...) \| INDEX ms] [OVERRIDES o] [LABELS l [SOFT \| HARD]] [CATALOGUE t] [RULES r] [HIERARCHY h [(CREDIT c)]] [USING RECALL \| KERNEL \| TRACE \| GAPS] [TOP k] [FULL TRACE] [WITH (...)]` | `coverage_recall` / `tree_coverage` / `tree_coverage_trace` / filtered gap trace (`FULL TRACE` disallowed on `RECALL`/`KERNEL`; `ATTRS`/`CATALOGUE`/`RULES`/`HIERARCHY`/`LABELS SOFT\|HARD` disallowed on `RECALL`) |
 | `SIMILARITY GAPS [SQL] <id \| (id1, ...)> [same clauses, no USING] [FULL TRACE]` | Filtered `tree_coverage_trace(...)` (or unfiltered with `FULL TRACE`) |
 | `SIMILARITY TREES [SQL] FROM JSON <'glob' \| tbl.col> [ID id] [LANG l] [UNITS u] [AS NODES \| AS ATTRIBUTES \| AS RAW]` | `tree_from_json(...)` (reads `'glob'` via `read_text`; default `AS NODES`) |
@@ -194,7 +194,7 @@ Every function in [`API_REFERENCE.md`](../API_REFERENCE.md) maps to one of seven
 
 | Dialect Statement | Underlying Function |
 |---|---|
-| `SIMILARITY CLASSIFY [SQL] items TO CATALOGUE cat [USING CENTROID \| LATE INTERACTION] [TOP k] [WITH (...)]` | `classify_to_catalogue(...)` |
+| `SIMILARITY CLASSIFY [SQL] items TO CATALOGUE cat [USING CENTROID \| LATE INTERACTION] [TOP k] [WITH (...)]` | `classify_to_catalogue(...)` (optional clauses accepted in any order; duplicates rejected) |
 | `SIMILARITY FLOOR [SQL] ON tbl.vec_col [WITH (...)]` | `cosine_floor(...)` |
 | `SIMILARITY REVIEW [SQL] QUEUE ON trees DECISIONS dec [OVERRIDES ovr] [WITH (...)]` | `vocabulary_review_queue(...)` |
 | `SIMILARITY REVIEW [SQL] APPLY review [TO ovr \| FRESH]` | `apply_vocabulary_review(...)` |
@@ -211,7 +211,7 @@ Every function in [`API_REFERENCE.md`](../API_REFERENCE.md) maps to one of seven
 | `SIMILARITY FIT [SQL] COVERAGE WEIGHTS ON matches [FROM ...] [AGAINST ...] [OVERRIDES o] [LABELS l [SOFT \| HARD]] [CATALOGUE t] [RULES r] [HIERARCHY h [(CREDIT c)]] [WITH (...)]` | `fit_coverage_weights(...)` (rejects `TOP`, `CANDIDATES`, `INDEX`, `USING`, `FULL TRACE`) |
 | `SIMILARITY INDEX [SQL] MINHASH ON tbl [(ent, feat [, WEIGHT w \| UNWEIGHTED])] [WITH (...)]` | `minhash_index(...)` |
 | `SIMILARITY INDEX [SQL] BANDS ON idx_tbl` | `minhash_bands(...)` |
-| `SIMILARITY CLUSTER [SQL] pairs [(l, r [, SCORE s])] [THRESHOLD t] [WITH (...)]` | `cluster_matches(...)` |
+| `SIMILARITY CLUSTER [SQL] pairs [(l, r [, SCORE s])] [THRESHOLD t] [WITH (...)]` | `cluster_matches(...)` (optional clauses accepted in any order; duplicates rejected) |
 
 ### Tier 6 — AAS Pipelines & Capability Search (`SelectAtom`, 4 table functions + file pipelines)
 
@@ -255,3 +255,4 @@ Every function in [`API_REFERENCE.md`](../API_REFERENCE.md) maps to one of seven
   flag lets users author on 2.0 and copy portable SQL to 1.5.6.
 - **No new optimizer rules:** Lowering happens purely in the parser transformer, so `EXPLAIN`
   shows the exact underlying function plan.
+- **No wrappers for stock DuckDB metrics:** For generic string and vector metrics, use DuckDB's built-in `array_cosine_similarity`, `levenshtein`, and `jaro_winkler_similarity` directly.

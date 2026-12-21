@@ -4,6 +4,27 @@
 
 [API index](API_REFERENCE.md) · [Conventions](api/00-conventions.md)
 
+## v2026.12.21: composable similarity SQL dialect (DuckDB 2.0) and exploratory hardening
+
+The DuckDB 2.0+ `similarity` PEG SQL dialect is opt-in (`SET active_grammar_extensions = ['similarity']`) and lowers strictly onto the existing 93 functions, with zero reserved keywords and zero runtime changes when inactive. Existing SQL continues to run on DuckDB 1.5.6 and 2.0.1. Review these hardening and ergonomics changes:
+
+| Before | Now |
+|---|---|
+| no composable SQL syntax layer on DuckDB 2.0 | opt-in `similarity` `GrammarExtension` (plus legacy `current_dialect` alias) covering all 7 tiers / 93 functions with `SQL` audit mode, smart lowerings (`SIMILARITY GAPS`, `UNITS tbl`, `AS NODES\|ATTRIBUTES\|RAW`, literal `parse_quantity`, `EMBED JACCARD AS VECTORS`), 4-segment `catalog.schema.table.col` references, unary `+/-` `PrefixExpression` support, and `WITH (...)` on `SIMILARITY ERP SAP MATERIALS` |
+| `SIMILARITY CLASSIFY`, `COVER ... IN INDEX` (LSH), and `SIMILARITY CLUSTER` required optional clauses in one fixed order | clauses are accepted in any order (`USING`/`TOP`/`WITH`, `(BANDS ...)`/`USING LSH ...`/`TOP`, `(l, r[, SCORE s])`/`THRESHOLD`/`WITH`) with duplicate-clause guards |
+| scalar `SIMILARITY FUSE` required all three modalities (`STRUCTURAL`, `TEXTUAL`, `TRANSACTIONAL`) | any non-empty subset is accepted (duplicates and empty lists still rejected); omitted modalities substitute `CAST(NULL AS FLOAT[256\|384\|128])` |
+| `NaN`/`Inf` inputs could pass silently in `cluster_matches`, `eval_ranking`, `eval_calibration`, `threshold_at_precision`, `bootstrap_ci`, and `cosine_floor` | non-finite inputs are rejected; `bootstrap_ci` rejects multi-segment `metrics` entries |
+| `cosine_floor` could return a negative median | negative medians are clamped to `0.0` (`NULL` preserved for `n_pairs = 0`) |
+| `aas_quality` leaked stale `submodel_id` / `in_template` state across submodels and aborted a whole batch/glob on malformed JSON | submodel attribution is cleared between submodels, and malformed inputs emit a single `parse_error` row (`submodel = 'parse_error'`, `kind = 'parse_error'`, `n_issues = 1`) |
+| same-dimension `unit_table` overrides with a factor dropped seed aliases and Rec-20 codes; `lb` and `psi` were missing from the seed | same-dimension overrides preserve seed aliases and Rec-20 IDs; `lb` (`lbs`, `LBR`, mass) and `psi` (`PSI`, `PS`, pressure) are built in |
+| `value_satisfies` applied the fixed `1 K` / `2.5 K` temperature band even with `tol := 0, soft_band := 0` | explicit hard limits (`tol := 0, soft_band := 0`) are honored for temperature |
+| `classify_to_catalogue` conflated multi-source wordings when `tree_id IS NULL` | wording rows are keyed by `(tree_id, node_id, item_source)` with deterministic tie-breaking |
+| `wl_kernel_similarity` mishandled `NULL` / missing IDs; `coverage_kernel` did not validate required struct fields; categorical `key_mismatch` ignored mismatched dimensions | `wl_kernel_similarity` returns `NULL` on `NULL` inputs and `0.0` on missing IDs; `coverage_kernel` requires `node_id`/`node_kind`; categorical `key_mismatch` requires a matching non-empty `dimension` on both sides |
+| `fuse_embeddings` and `compute_fused_embeddings` accepted negative or non-finite weights | negative and non-finite weights are rejected |
+| `extract_ts_features`, `recompute_embedding_statistics`, and `compute_domain_specific_statistics` failed with opaque errors without `anofox_forecast` | converted to `bind_replace` table functions with `anofox_forecast` install/load hints |
+| `attrs_satisfying` lacked `VARCHAR` + `lang` + `unit_table` overload (so `AAS FIND ... UNITS tbl` used subquery-in-table-fn) | `attrs_satisfying` accepts `VARCHAR` requirements with `lang` and `unit_table`, and `AAS FIND ... UNITS tbl` lowers cleanly via a CTE |
+| dotted/special identifiers and `query_table('%s')` interpolation risked unquoted paths or SQL injection; missing-relation errors gave no CTE hint | quoted SQL identifier paths and `QuoteSQLStringLiteral` are enforced across `sql_safety.hpp`, `coverage_sql.hpp`, `similarity_search.cpp`, `vss_integration.cpp`, and `similarity_grammar.cpp`; missing relations add a `CTE`/`TEMP TABLE`/`VIEW` hint |
+
 ## v2026.11.25: no hang at exit on Windows MinGW with DuckDB 2.0, no telemetry from CI
 
 No action needed. Check these:

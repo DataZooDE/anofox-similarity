@@ -170,8 +170,8 @@ time	time	time
 
 statement ok
 CREATE TABLE r_units AS
-SELECT 'psi' AS symbol, NULL::VARCHAR[] AS alias, NULL::VARCHAR[] AS unit_id,
-       'pressure' AS dimension, 6894.757293168 AS factor, 0.0 AS "offset";
+SELECT 'ksi' AS symbol, NULL::VARCHAR[] AS alias, NULL::VARCHAR[] AS unit_id,
+       'pressure' AS dimension, 6894757.293168 AS factor, 0.0 AS "offset";
 
 statement ok
 CREATE TABLE r_attrs AS
@@ -181,13 +181,13 @@ SELECT 'T1' AS tree_id, 'N1' AS node_id, 'A1' AS attr_id, 'pressure' AS name,
 
 query IT
 SELECT count(*), bool_and(satisfied)
-FROM attrs_satisfying('0173-1#02-BAA201#008', 'at least 250 psi', attrs_table := 'r_attrs', unit_table := 'r_units');
+FROM attrs_satisfying('0173-1#02-BAA201#008', 'at least 0.25 ksi', attrs_table := 'r_attrs', unit_table := 'r_units');
 ----
 1	true
 
 query IT
 SELECT count(*), bool_and(satisfied)
-FROM attrs_satisfying('0173-1#02-BAA201#008', 'at least 250 psi', attrs_table := 'r_attrs', lang := 'en', unit_table := 'r_units');
+FROM attrs_satisfying('0173-1#02-BAA201#008', 'at least 0.25 ksi', attrs_table := 'r_attrs', lang := 'en', unit_table := 'r_units');
 ----
 1	true
 
@@ -591,3 +591,90 @@ statement error
 SELECT * FROM bootstrap_ci('b_dot_metric', 'grp', metrics := ['a.b'], n := 50);
 ----
 <REGEX>:.*metrics entries must be column names.*
+
+# ============================================================================
+# P2-6: aas_quality is resilient to malformed JSON in a batch/glob
+# ============================================================================
+
+query TTTII
+SELECT id, q.submodel, q.kind, q.n_values, q.n_issues
+FROM (VALUES
+    ('good', '{"assetAdministrationShells":[{"modelType":"AssetAdministrationShell","id":"urn:ex:s1","idShort":"S1","assetInformation":{"assetKind":"Instance","globalAssetId":"urn:ex:a1"},"submodels":[{"type":"ModelReference","keys":[{"type":"Submodel","value":"urn:ex:sm1"}]}]}],"submodels":[{"modelType":"Submodel","id":"urn:ex:sm1","idShort":"CleanSM","kind":"Instance","submodelElements":[{"modelType":"Property","idShort":"Serial","valueType":"xs:string","semanticId":{"type":"ExternalReference","keys":[{"type":"GlobalReference","value":"0173-1#02-AAM556#002"}]},"value":"SN-1"}]}]}'),
+    ('bad', '{broken')
+) t(id, content),
+     LATERAL (SELECT unnest(aas_quality(content)) AS q)
+ORDER BY id;
+----
+bad	parse_error	parse_error	0	1
+good	CleanSM	Instance	1	0
+
+# ============================================================================
+# P2-7: Categorical key_mismatch requires matching non-empty dimensions
+# ============================================================================
+
+statement ok
+CREATE TABLE p2_km_nodes AS
+SELECT * FROM (VALUES
+    ('Q', 'Q.1', NULL::VARCHAR, 'item', 'AND', 'supply', 'supply', 1.0::DOUBLE),
+    ('C', 'C.1', NULL::VARCHAR, 'item', 'AND', 'supply', 'supply', 1.0::DOUBLE)
+) t(tree_id, node_id, parent_id, node_kind, edge_type, label, class_id, count);
+
+statement ok
+CREATE TABLE p2_km_attrs AS
+SELECT * FROM (VALUES
+    ('Q', 'Q.1', 'a1', 'vmi_model', 'urn:proc:vmi', 'supply_model', NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'VMI_SHARED'),
+    ('C', 'C.1', 'p1', 'certification', 'urn:proc:cert', 'certification', NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'ISO9001')
+) t(tree_id, node_id, attr_id, name, attr_key, dimension, unit, lo, hi, bound, category);
+
+query TT
+SELECT rule, prov_value
+FROM tree_coverage_trace('Q', candidates := ['C'], nodes_table := 'p2_km_nodes', attrs_table := 'p2_km_attrs', labels := 'hard');
+----
+missing	NULL
+
+statement ok
+CREATE TABLE p2_km_nulldim_attrs AS
+SELECT * FROM (VALUES
+    ('Q', 'Q.1', 'a1', 'vmi_model', 'urn:proc:vmi', NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'VMI_SHARED'),
+    ('C', 'C.1', 'p1', 'certification', 'urn:proc:cert', NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'ISO9001')
+) t(tree_id, node_id, attr_id, name, attr_key, dimension, unit, lo, hi, bound, category);
+
+query TT
+SELECT rule, prov_value
+FROM tree_coverage_trace('Q', candidates := ['C'], nodes_table := 'p2_km_nodes', attrs_table := 'p2_km_nulldim_attrs', labels := 'hard');
+----
+missing	NULL
+
+# ============================================================================
+# P2-8a: Built-in lb/lbs/LBR and psi/PSI/PS units
+# ============================================================================
+
+query RT
+SELECT round(parse_quantity('10 lb').lo, 4), parse_quantity('10 lb').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round(parse_quantity('10 lbs').lo, 4), parse_quantity('10 lbs').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round(normalize_quantity(10, 'LBR').value, 4), normalize_quantity(10, 'LBR').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round(parse_quantity('250 psi').lo, 2), parse_quantity('250 psi').dimension;
+----
+1723689.32	pressure
+
+query RT
+SELECT round(normalize_quantity(250, 'PSI').value, 2), normalize_quantity(250, 'PSI').dimension;
+----
+1723689.32	pressure
+
+query RT
+SELECT round(normalize_quantity(250, 'PS').value, 2), normalize_quantity(250, 'PS').dimension;
+----
+1723689.32	pressure

@@ -54,11 +54,11 @@ void AddPrefixed(vector<UnitDef> &out, const string &base, const string &dimensi
 void AttachRec20Codes(vector<UnitDef> &units) {
 	static const std::pair<const char *, const char *> CODES[] = {
 	    {"m", "MTR"},    {"km", "KMT"},   {"cm", "CMT"},   {"mm", "MMT"},   {"kg", "KGM"},   {"g", "GRM"},
-	    {"mg", "MGM"},   {"t", "TNE"},    {"s", "SEC"},    {"min", "MIN"},  {"h", "HUR"},    {"d", "DAY"},
+	    {"mg", "MGM"},   {"t", "TNE"},    {"lb", "LBR"},   {"s", "SEC"},    {"min", "MIN"},  {"h", "HUR"},    {"d", "DAY"},
 	    {"year", "ANN"}, {"A", "AMP"},    {"mA", "4K"},    {"V", "VLT"},    {"kV", "KVT"},   {"W", "WTT"},
 	    {"kW", "KWT"},   {"MW", "MAW"},   {"Ω", "OHM"},    {"Hz", "HTZ"},   {"kHz", "KHZ"},  {"MHz", "MHZ"},
 	    {"J", "JOU"},    {"kJ", "KJO"},   {"Wh", "WHR"},   {"kWh", "KWH"},  {"N", "NEW"},    {"N*m", "NU"},
-	    {"Pa", "PAL"},   {"kPa", "KPA"},  {"MPa", "MPA"},  {"bar", "BAR"},  {"mbar", "MBR"}, {"m/s", "MTS"},
+	    {"Pa", "PAL"},   {"kPa", "KPA"},  {"MPa", "MPA"},  {"bar", "BAR"},  {"mbar", "MBR"}, {"psi", "PS"},   {"m/s", "MTS"},
 	    {"km/h", "KMH"}, {"m2", "MTK"},   {"cm2", "CMK"},  {"mm2", "MMK"},  {"m3", "MTQ"},   {"l", "LTR"},
 	    {"ml", "MLT"},   {"m3/h", "MQH"}, {"K", "KEL"},    {"°C", "CEL"},   {"°F", "FAH"},   {"%", "P1"}};
 	for (auto &code : CODES) {
@@ -86,6 +86,7 @@ vector<UnitDef> SeedUnits() {
 	u.push_back({"g", {"G"}, "mass", 1e-3, 0});
 	u.push_back({"mg", {}, "mass", 1e-6, 0});
 	u.push_back({"t", {}, "mass", 1e3, 0});
+	u.push_back({"lb", {"lbs"}, "mass", 0.45359237, 0});
 	// time
 	u.push_back({"s", {"sec", "second", "seconds", "Sek", "Sekunde", "Sekunden"}, "time", 1.0, 0});
 	u.push_back({"ms", {}, "time", 1e-3, 0});
@@ -115,6 +116,7 @@ vector<UnitDef> SeedUnits() {
 	AddPrefixed(u, "Pa", "pressure", {{"k", 1e3}, {"M", 1e6}});
 	u.push_back({"bar", {}, "pressure", 1e5, 0});
 	u.push_back({"mbar", {}, "pressure", 1e2, 0});
+	u.push_back({"psi", {"PSI"}, "pressure", 6894.757293168, 0});
 	u.push_back({"m/s", {}, "speed", 1.0, 0});
 	u.push_back({"mm/s", {}, "speed", 1e-3, 0});
 	u.push_back({"cm/s", {}, "speed", 1e-2, 0});
