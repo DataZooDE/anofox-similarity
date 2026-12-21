@@ -1,0 +1,680 @@
+# name: test/sql/hardening/exploratory_core_regressions.test
+# description: Red-phase TDD regressions for Bucket 2 core engine exploratory audit findings.
+#              Pure SQL function calls only (no PEG syntax, compatible with DuckDB v1.5.6 CI).
+# group: [hardening]
+
+require anofox_similarity
+
+# ============================================================================
+# B2-P0-3: cluster_matches rejects non-finite scores and ignores NULL scores
+# ============================================================================
+
+statement ok
+CREATE TABLE cm_nan (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO cm_nan VALUES ('E1', 'E2', 'NaN'::DOUBLE);
+
+statement error
+SELECT * FROM cluster_matches('cm_nan', threshold := 0.99);
+----
+<REGEX>:.*non-finite.*
+
+statement ok
+CREATE TABLE cm_inf (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO cm_inf VALUES ('E1', 'E2', 'inf'::DOUBLE);
+
+statement error
+SELECT * FROM cluster_matches('cm_inf', threshold := 0.99);
+----
+<REGEX>:.*non-finite.*
+
+statement ok
+CREATE TABLE cm_null (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO cm_null VALUES ('E1', 'E2', NULL::DOUBLE);
+
+query III
+SELECT count(*), count(DISTINCT cluster_id), max(cluster_size)
+FROM cluster_matches('cm_null', threshold := 0.5);
+----
+2	2	1
+
+# ============================================================================
+# B2-P0-4 & B2-P0-5: eval_ranking, eval_calibration, threshold_at_precision,
+#                    bootstrap_ci reject non-finite values; quoted cluster col
+# ============================================================================
+
+statement ok
+CREATE TABLE ev_r_nan AS
+SELECT * FROM (VALUES ('q1', 'bad', 'NaN'::DOUBLE), ('q1', 'good', 0.99::DOUBLE)) t(query_id, candidate_id, coverage);
+
+statement ok
+CREATE TABLE ev_g_ok AS
+SELECT * FROM (VALUES ('q1', 'bad', 0.0::DOUBLE), ('q1', 'good', 1.0::DOUBLE)) t(query_id, candidate_id, true_coverage);
+
+statement ok
+CREATE TABLE ev_r_ok AS
+SELECT * FROM (VALUES ('q1', 'bad', 0.1::DOUBLE), ('q1', 'good', 0.99::DOUBLE)) t(query_id, candidate_id, coverage);
+
+statement ok
+CREATE TABLE ev_g_nan AS
+SELECT * FROM (VALUES ('q1', 'bad', 'NaN'::DOUBLE), ('q1', 'good', 1.0::DOUBLE)) t(query_id, candidate_id, true_coverage);
+
+statement error
+SELECT * FROM eval_ranking('ev_r_nan', 'ev_g_ok', k := [1]);
+----
+<REGEX>:.*non-finite.*
+
+statement error
+SELECT * FROM eval_ranking('ev_r_ok', 'ev_g_nan', k := [1]);
+----
+<REGEX>:.*non-finite.*
+
+statement error
+SELECT * FROM eval_calibration('ev_r_nan', 'ev_g_ok');
+----
+<REGEX>:.*non-finite.*
+
+statement error
+SELECT * FROM threshold_at_precision('ev_r_nan', 'ev_g_ok', target_precision := 0.95, good := 0.9);
+----
+<REGEX>:.*non-finite.*
+
+statement ok
+CREATE TABLE b_nan AS
+SELECT * FROM (VALUES ('g1', 'NaN'::DOUBLE), ('g2', 1.0::DOUBLE)) t(grp, hit);
+
+statement error
+SELECT * FROM bootstrap_ci('b_nan', 'grp', n := 50);
+----
+<REGEX>:.*finite.*
+
+statement ok
+CREATE TABLE b_quoted AS
+SELECT * FROM (VALUES ('g1', 1.0::DOUBLE), ('g2', 0.0::DOUBLE)) t("my cluster", hit);
+
+query I
+SELECT count(*) FROM bootstrap_ci('b_quoted', '"my cluster"', n := 50);
+----
+1
+
+# ============================================================================
+# B2-P0-6: aas_quality must not inherit stale submodel_id on dangling refs
+# ============================================================================
+
+statement ok
+CREATE TABLE aas_dangling AS
+SELECT '{
+  "assetAdministrationShells": [{
+    "modelType": "AssetAdministrationShell",
+    "id": "urn:ex:s1",
+    "idShort": "S1",
+    "assetInformation": {"assetKind": "Instance", "globalAssetId": "urn:ex:a1"},
+    "submodels": [
+      {"type": "ModelReference", "keys": [{"type": "Submodel", "value": "urn:ex:sm1"}]},
+      {"type": "ModelReference", "keys": [{"type": "Submodel", "value": "urn:ex:missing"}]}
+    ]
+  }],
+  "submodels": [{
+    "modelType": "Submodel",
+    "id": "urn:ex:sm1",
+    "idShort": "CleanSubmodel",
+    "kind": "Instance",
+    "submodelElements": [{
+      "modelType": "Property",
+      "idShort": "Serial",
+      "valueType": "xs:string",
+      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "0173-1#02-AAM556#002"}]},
+      "value": "SN-1"
+    }]
+  }]
+}'::BLOB AS content;
+
+query TII
+SELECT q.submodel, q.n_values, q.n_issues
+FROM (SELECT unnest(aas_quality(content)) AS q FROM aas_dangling);
+----
+CleanSubmodel	1	0
+
+query TT
+SELECT i.issue, i.path
+FROM (SELECT unnest(aas_issues(content)) AS i FROM aas_dangling)
+WHERE i.issue = 'missing_submodel';
+----
+missing_submodel	urn:ex:missing
+
+# ============================================================================
+# B2-P0-7: unit_table override preserves built-in aliases & UN/ECE Rec-20 codes
+# ============================================================================
+
+statement ok
+CREATE TABLE u_override AS
+SELECT 'd' AS symbol, NULL::VARCHAR[] AS alias, ['0173-1#05-AAA600#002'] AS unit_id,
+       'time' AS dimension, 86400.0 AS factor, 0.0 AS "offset";
+
+query TTT
+SELECT
+    parse_quantity('14 Tage', 'de', (SELECT list(u) FROM u_override u)).dimension,
+    normalize_quantity(14, 'DAY', (SELECT list(u) FROM u_override u)).dimension,
+    normalize_quantity(14, '0173-1#05-AAA600#002', (SELECT list(u) FROM u_override u)).dimension;
+----
+time	time	time
+
+# ============================================================================
+# B2-P1-1: attrs_satisfying with VARCHAR requirement, lang, and unit_table
+# ============================================================================
+
+statement ok
+CREATE TABLE r_units AS
+SELECT 'ksi' AS symbol, NULL::VARCHAR[] AS alias, NULL::VARCHAR[] AS unit_id,
+       'pressure' AS dimension, 6894757.293168 AS factor, 0.0 AS "offset";
+
+statement ok
+CREATE TABLE r_attrs AS
+SELECT 'T1' AS tree_id, 'N1' AS node_id, 'A1' AS attr_id, 'pressure' AS name,
+       2000000.0 AS lo, 2000000.0 AS hi, 'pressure' AS dimension, 'Pa' AS unit,
+       NULL::VARCHAR AS bound, NULL::VARCHAR AS category, '0173-1#02-BAA201#008' AS attr_key;
+
+query IT
+SELECT count(*), bool_and(satisfied)
+FROM attrs_satisfying('0173-1#02-BAA201#008', 'at least 0.25 ksi', attrs_table := 'r_attrs', unit_table := 'r_units');
+----
+1	true
+
+query IT
+SELECT count(*), bool_and(satisfied)
+FROM attrs_satisfying('0173-1#02-BAA201#008', 'at least 0.25 ksi', attrs_table := 'r_attrs', lang := 'en', unit_table := 'r_units');
+----
+1	true
+
+statement error
+SELECT * FROM attrs_satisfying('0173-1#02-BAA201#008', parse_quantity('at least 100 Pa'), attrs_table := 'r_attrs', lang := 'en');
+----
+<REGEX>:.*lang.*unit_table.*|.*STRUCT.*
+
+statement error
+SELECT * FROM attrs_satisfying('0173-1#02-BAA201#008', parse_quantity('at least 100 Pa'), attrs_table := 'r_attrs', unit_table := 'r_units');
+----
+<REGEX>:.*lang.*unit_table.*|.*STRUCT.*
+
+# ============================================================================
+# B2-P1-4: classify_to_catalogue allows multi-source wordings (tree_id IS NULL)
+#          and deterministically rejects true duplicates (incl. 32-dim vectors)
+# ============================================================================
+
+statement ok
+CREATE TABLE cls_cat AS
+SELECT * FROM (VALUES ('c1', [1.0, 0.0]::DOUBLE[]), ('c2', [0.0, 1.0]::DOUBLE[])) t(class_id, vec);
+
+statement ok
+CREATE TABLE cls_multi_src AS
+SELECT * FROM (VALUES
+    (NULL::VARCHAR, 'shared', 'web', [1.0, 0.0]::DOUBLE[]),
+    (NULL::VARCHAR, 'shared', 'chat', [0.9, 0.1]::DOUBLE[])
+) t(tree_id, node_id, source, vec);
+
+query II
+SELECT count(*), count(DISTINCT source)
+FROM classify_to_catalogue(items_table := 'cls_multi_src', catalogue_table := 'cls_cat');
+----
+4	2
+
+statement ok
+CREATE TABLE cls_cat32 AS
+SELECT * FROM (VALUES
+    ('c1', [CASE WHEN i = 0 THEN 1.0 ELSE 0.0 END FOR i IN range(32)]::DOUBLE[]),
+    ('c2', [CASE WHEN i = 1 THEN 1.0 ELSE 0.0 END FOR i IN range(32)]::DOUBLE[])
+) t(class_id, vec);
+
+statement ok
+CREATE TABLE cls_dup_same_src AS
+SELECT * FROM (VALUES
+    (NULL::VARCHAR, 'shared', 'web', [CASE WHEN i = 0 THEN 1.0 ELSE 0.0 END FOR i IN range(32)]::DOUBLE[]),
+    (NULL::VARCHAR, 'shared', 'web', [CASE WHEN i = 0 THEN 0.9 ELSE 0.1 END FOR i IN range(32)]::DOUBLE[])
+) t(tree_id, node_id, source, vec);
+
+statement error
+SELECT * FROM classify_to_catalogue(items_table := 'cls_dup_same_src', catalogue_table := 'cls_cat32');
+----
+<REGEX>:.*duplicate item.*
+
+statement ok
+CREATE TABLE cls_dup_tree AS
+SELECT * FROM (VALUES
+    ('T1', 'n1', 'web', [CASE WHEN i = 0 THEN 1.0 ELSE 0.0 END FOR i IN range(32)]::DOUBLE[]),
+    ('T1', 'n1', 'chat', [CASE WHEN i = 0 THEN 0.9 ELSE 0.1 END FOR i IN range(32)]::DOUBLE[])
+) t(tree_id, node_id, source, vec);
+
+statement error
+SELECT * FROM classify_to_catalogue(items_table := 'cls_dup_tree', catalogue_table := 'cls_cat32');
+----
+<REGEX>:.*duplicate item.*
+
+# ============================================================================
+# B2-P1-5: cosine_floor clamps negative median, rejects NaN/Inf/NULL elements,
+#          returns NULL for <2 vectors, and supports quoted identifiers
+# ============================================================================
+
+statement ok
+CREATE TABLE cf_obtuse (vec DOUBLE[]);
+
+statement ok
+INSERT INTO cf_obtuse VALUES ([1.0, 0.0]), ([-0.5, 0.8660254]), ([-0.5, -0.8660254]);
+
+query R
+SELECT floor FROM cosine_floor('cf_obtuse', 'vec');
+----
+0.0
+
+statement ok
+CREATE TABLE cf_nan (vec DOUBLE[]);
+
+statement ok
+INSERT INTO cf_nan VALUES ([1.0, 'NaN'::DOUBLE]), ([1.0, 0.0]);
+
+statement error
+SELECT * FROM cosine_floor('cf_nan', 'vec');
+----
+<REGEX>:.*non-finite or NULL.*
+
+statement ok
+CREATE TABLE cf_inf (vec DOUBLE[]);
+
+statement ok
+INSERT INTO cf_inf VALUES ([1.0, 'inf'::DOUBLE]), ([1.0, 0.0]);
+
+statement error
+SELECT * FROM cosine_floor('cf_inf', 'vec');
+----
+<REGEX>:.*non-finite or NULL.*
+
+statement ok
+CREATE TABLE cf_null_elem (vec DOUBLE[]);
+
+statement ok
+INSERT INTO cf_null_elem VALUES ([1.0, NULL::DOUBLE]), ([1.0, 0.0]);
+
+statement error
+SELECT * FROM cosine_floor('cf_null_elem', 'vec');
+----
+<REGEX>:.*non-finite or NULL.*
+
+statement ok
+CREATE TABLE cf_one (vec DOUBLE[]);
+
+statement ok
+INSERT INTO cf_one VALUES ([1.0, 0.0]);
+
+query T
+SELECT floor FROM cosine_floor('cf_one', 'vec');
+----
+NULL
+
+statement ok
+CREATE TABLE "my vecs" ("v col" DOUBLE[]);
+
+statement ok
+INSERT INTO "my vecs" VALUES ([1.0, 0.0]), ([0.0, 1.0]);
+
+query R
+SELECT floor FROM cosine_floor('"my vecs"', '"v col"');
+----
+0.0
+
+# ============================================================================
+# B2-P1-6: wl_kernel_similarity NULL & missing-ID handling
+# ============================================================================
+
+statement ok
+CREATE TABLE bom_items (parent_id VARCHAR, child_id VARCHAR);
+
+statement ok
+INSERT INTO bom_items VALUES ('P1', 'C1');
+
+query TTRR
+SELECT
+    wl_kernel_similarity(NULL::VARCHAR, 'P1'),
+    wl_kernel_similarity('P1', NULL::VARCHAR),
+    wl_kernel_similarity('MISSING', 'MISSING'),
+    wl_kernel_similarity('P1', 'P1');
+----
+NULL	NULL	0.0	1.0
+
+# ============================================================================
+# B2-P1-7: coverage_kernel rejects malformed structs missing node_id/node_kind
+# ============================================================================
+
+statement error
+SELECT coverage_kernel([{'bad': 1}], [{'bad': 1}], NULL);
+----
+<REGEX>:.*node_id.*node_kind.*
+
+statement error
+SELECT coverage_kernel([{'node_id': 'n1', 'label': 'pump'}], [{'node_id': 'c1', 'label': 'pump'}], NULL);
+----
+<REGEX>:.*node_kind.*
+
+query R
+SELECT coverage_kernel(
+    [{'node_id': 'q1', 'parent_id': NULL::VARCHAR, 'node_kind': 'item', 'edge_type': 'AND', 'label': 'pump', 'class_id': 'pump', 'count': 1.0}],
+    [{'node_id': 'c1', 'parent_id': NULL::VARCHAR, 'node_kind': 'item', 'edge_type': 'AND', 'label': 'pump', 'class_id': 'pump', 'count': 1.0}],
+    NULL
+).coverage;
+----
+1.0
+
+# ============================================================================
+# B2-P1-8: Quoted SQL identifier paths (valid quoted vs invalid rejected)
+# ============================================================================
+
+statement ok
+CREATE TABLE "a.b" (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO "a.b" VALUES ('P1', 'P2', 0.9);
+
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE TABLE a.b (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO a.b VALUES ('WRONG_A', 'WRONG_B', 0.9);
+
+query T
+SELECT DISTINCT cluster_id FROM cluster_matches('"a.b"', threshold := 0.8);
+----
+P1
+
+statement ok
+CREATE TABLE "my bom" (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO "my bom" VALUES ('M1', 'M2', 0.9);
+
+query I
+SELECT count(DISTINCT cluster_id) FROM cluster_matches('"my bom"', threshold := 0.8);
+----
+1
+
+statement ok
+CREATE TABLE "o'reilly" (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO "o'reilly" VALUES ('O1', 'O2', 0.9);
+
+query I
+SELECT count(DISTINCT cluster_id) FROM cluster_matches('"o''reilly"', threshold := 0.8);
+----
+1
+
+statement ok
+CREATE TABLE "foo""bar" (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO "foo""bar" VALUES ('F1', 'F2', 0.9);
+
+query I
+SELECT count(DISTINCT cluster_id) FROM cluster_matches('"foo""bar"', threshold := 0.8);
+----
+1
+
+statement ok
+CREATE TABLE q_col_tbl (a VARCHAR, b VARCHAR, "a.b" DOUBLE);
+
+statement ok
+INSERT INTO q_col_tbl VALUES ('Q1', 'Q2', 0.9);
+
+query I
+SELECT count(DISTINCT cluster_id) FROM cluster_matches('q_col_tbl', score_col := '"a.b"', threshold := 0.8);
+----
+1
+
+statement ok
+CREATE TABLE q_vec_tbl ("a.b" DOUBLE[]);
+
+statement ok
+INSERT INTO q_vec_tbl VALUES ([1.0, 0.0]), ([0.0, 1.0]);
+
+query R
+SELECT floor FROM cosine_floor('q_vec_tbl', '"a.b"');
+----
+0.0
+
+statement ok
+CREATE TABLE q_boot_tbl ("a.b" VARCHAR, hit DOUBLE);
+
+statement ok
+INSERT INTO q_boot_tbl VALUES ('g1', 1.0), ('g2', 0.0);
+
+query I
+SELECT count(*) FROM bootstrap_ci('q_boot_tbl', '"a.b"', n := 50);
+----
+1
+
+# Invalid unquoted / malformed identifiers MUST still fail with Invalid identifier
+statement error
+SELECT * FROM cluster_matches('x y');
+----
+<REGEX>:.*Invalid identifier.*
+
+statement error
+SELECT * FROM cluster_matches('v3; DROP TABLE v3');
+----
+<REGEX>:.*Invalid identifier.*
+
+statement error
+SELECT * FROM cluster_matches('""');
+----
+<REGEX>:.*Invalid identifier.*
+
+statement error
+SELECT * FROM cluster_matches('"unterminated');
+----
+<REGEX>:.*Invalid identifier.*
+
+statement error
+SELECT * FROM cluster_matches('"ok"trailing');
+----
+<REGEX>:.*Invalid identifier.*
+
+# ============================================================================
+# B2-P1-9: value_satisfies temperature hard limits when tol=0, soft_band=0
+# ============================================================================
+
+query RRRR
+SELECT
+    value_satisfies(parse_quantity('max. 80 °C'), parse_quantity('80.5 °C'), NULL, 0.0, 0.0).score,
+    value_satisfies(parse_quantity('max. 80 °C'), parse_quantity('80.0 °C'), NULL, 0.0, 0.0).score,
+    value_satisfies(parse_quantity('max. 80 °C'), parse_quantity('82 °C'), NULL, 0.0, 0.0).score,
+    round(value_satisfies(parse_quantity('at least 20 °C'), parse_quantity('18 °C'), NULL, 0.5, 0.5).score, 6);
+----
+0.0	1.0	0.0	0.6
+
+# ============================================================================
+# B2-P1-10: negative fusion weights & anofox_forecast hints
+# ============================================================================
+
+statement error
+SELECT fuse_embeddings(
+    [1.0::FLOAT FOR i IN range(256)]::FLOAT[256],
+    [0.5::FLOAT FOR i IN range(384)]::FLOAT[384],
+    NULL::FLOAT[128],
+    {'structural': -0.5, 'textual': 1.5, 'transactional': 0.0}
+);
+----
+<REGEX>:.*weights must be finite and non-negative.*
+
+statement ok
+INSERT INTO material_embeddings (material_id, structural_embedding, textual_embedding, transactional_embedding)
+VALUES (
+    'M1',
+    [1.0::FLOAT FOR i IN range(256)]::FLOAT[256],
+    [0.5::FLOAT FOR i IN range(384)]::FLOAT[384],
+    NULL::FLOAT[128]
+);
+
+statement error
+SELECT * FROM compute_fused_embeddings(weights_structural := -0.5, weights_textual := 1.5);
+----
+<REGEX>:.*weights must be finite and non-negative.*
+
+statement ok
+CREATE TABLE gm (material_id VARCHAR, movement_date DATE, movement_type VARCHAR, quantity DOUBLE);
+
+statement ok
+INSERT INTO gm VALUES ('M1', DATE '2024-01-01', '261', 1.0);
+
+statement error
+SELECT * FROM extract_ts_features(movements_table := 'gm');
+----
+<REGEX>:.*anofox_forecast.*
+
+statement error
+SELECT * FROM recompute_embedding_statistics(movements_table := 'gm');
+----
+<REGEX>:.*anofox_forecast.*
+
+statement error
+SELECT * FROM compute_domain_specific_statistics(movements_table := 'gm');
+----
+<REGEX>:.*anofox_forecast.*
+
+# ============================================================================
+# B2-P1-11: Missing relation hint mentions CTE / TEMP TABLE / VIEW
+# ============================================================================
+
+statement error
+SELECT * FROM cluster_matches('missing_cte');
+----
+<REGEX>:.*does not exist.*(CTE|TEMP TABLE|VIEW).*
+
+# ============================================================================
+# P0-3: find_similar_materials_wl_kernel safely quotes bom_table in query_table
+# ============================================================================
+
+statement error
+SELECT * FROM find_similar_materials_wl_kernel('P1', 5, bom_table := '"x'') UNION SELECT ''INJ'', 1.0 --"');
+----
+<REGEX>:.*does not exist.*
+
+statement ok
+CREATE SCHEMA wl_s;
+
+statement ok
+CREATE TABLE wl_s."o'reilly" (parent_id VARCHAR, child_id VARCHAR);
+
+statement ok
+INSERT INTO wl_s."o'reilly" VALUES ('P1', 'C1'), ('P2', 'C1');
+
+query T
+SELECT material_id FROM find_similar_materials_wl_kernel('P1', 5, bom_table := 'wl_s."o''reilly"');
+----
+P2
+
+# ============================================================================
+# P1-1: bootstrap_ci rejects unquoted multi-segment metrics entries
+# ============================================================================
+
+statement ok
+CREATE TABLE b_dot_metric (grp VARCHAR, "a.b" DOUBLE);
+
+statement ok
+INSERT INTO b_dot_metric VALUES ('g1', 1.0), ('g2', 0.0);
+
+statement error
+SELECT * FROM bootstrap_ci('b_dot_metric', 'grp', metrics := ['a.b'], n := 50);
+----
+<REGEX>:.*metrics entries must be column names.*
+
+# ============================================================================
+# P2-6: aas_quality is resilient to malformed JSON in a batch/glob
+# ============================================================================
+
+query TTTII
+SELECT id, q.submodel, q.kind, q.n_values, q.n_issues
+FROM (VALUES
+    ('good', '{"assetAdministrationShells":[{"modelType":"AssetAdministrationShell","id":"urn:ex:s1","idShort":"S1","assetInformation":{"assetKind":"Instance","globalAssetId":"urn:ex:a1"},"submodels":[{"type":"ModelReference","keys":[{"type":"Submodel","value":"urn:ex:sm1"}]}]}],"submodels":[{"modelType":"Submodel","id":"urn:ex:sm1","idShort":"CleanSM","kind":"Instance","submodelElements":[{"modelType":"Property","idShort":"Serial","valueType":"xs:string","semanticId":{"type":"ExternalReference","keys":[{"type":"GlobalReference","value":"0173-1#02-AAM556#002"}]},"value":"SN-1"}]}]}'),
+    ('bad', '{broken')
+) t(id, content),
+     LATERAL (SELECT unnest(aas_quality(content)) AS q)
+ORDER BY id;
+----
+bad	parse_error	parse_error	0	1
+good	CleanSM	Instance	1	0
+
+# ============================================================================
+# P2-7: Categorical key_mismatch requires matching non-empty dimensions
+# ============================================================================
+
+statement ok
+CREATE TABLE p2_km_nodes AS
+SELECT * FROM (VALUES
+    ('Q', 'Q.1', NULL::VARCHAR, 'item', 'AND', 'supply', 'supply', 1.0::DOUBLE),
+    ('C', 'C.1', NULL::VARCHAR, 'item', 'AND', 'supply', 'supply', 1.0::DOUBLE)
+) t(tree_id, node_id, parent_id, node_kind, edge_type, label, class_id, count);
+
+statement ok
+CREATE TABLE p2_km_attrs AS
+SELECT * FROM (VALUES
+    ('Q', 'Q.1', 'a1', 'vmi_model', 'urn:proc:vmi', 'supply_model', NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'VMI_SHARED'),
+    ('C', 'C.1', 'p1', 'certification', 'urn:proc:cert', 'certification', NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'ISO9001')
+) t(tree_id, node_id, attr_id, name, attr_key, dimension, unit, lo, hi, bound, category);
+
+query TT
+SELECT rule, prov_value
+FROM tree_coverage_trace('Q', candidates := ['C'], nodes_table := 'p2_km_nodes', attrs_table := 'p2_km_attrs', labels := 'hard');
+----
+missing	NULL
+
+statement ok
+CREATE TABLE p2_km_nulldim_attrs AS
+SELECT * FROM (VALUES
+    ('Q', 'Q.1', 'a1', 'vmi_model', 'urn:proc:vmi', NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'VMI_SHARED'),
+    ('C', 'C.1', 'p1', 'certification', 'urn:proc:cert', NULL::VARCHAR, NULL::VARCHAR, NULL::DOUBLE, NULL::DOUBLE, NULL::VARCHAR, 'ISO9001')
+) t(tree_id, node_id, attr_id, name, attr_key, dimension, unit, lo, hi, bound, category);
+
+query TT
+SELECT rule, prov_value
+FROM tree_coverage_trace('Q', candidates := ['C'], nodes_table := 'p2_km_nodes', attrs_table := 'p2_km_nulldim_attrs', labels := 'hard');
+----
+missing	NULL
+
+# ============================================================================
+# P2-8a: Built-in lb/lbs/LBR and psi/PSI/PS units
+# ============================================================================
+
+query RT
+SELECT round(parse_quantity('10 lb').lo, 4), parse_quantity('10 lb').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round(parse_quantity('10 lbs').lo, 4), parse_quantity('10 lbs').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round(normalize_quantity(10, 'LBR').value, 4), normalize_quantity(10, 'LBR').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round(parse_quantity('250 psi').lo, 2), parse_quantity('250 psi').dimension;
+----
+1723689.32	pressure
+
+query RT
+SELECT round(normalize_quantity(250, 'PSI').value, 2), normalize_quantity(250, 'PSI').dimension;
+----
+1723689.32	pressure
+
+query RT
+SELECT round(normalize_quantity(250, 'PS').value, 2), normalize_quantity(250, 'PS').dimension;
+----
+1723689.32	pressure

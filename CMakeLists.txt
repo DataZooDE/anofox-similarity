@@ -11,6 +11,20 @@ set(LOADABLE_EXTENSION_NAME ${TARGET_NAME}_loadable_extension)
 include_directories(src/include)
 include_directories(BEFORE compat-anofox/include duckdb-compat/include)
 
+# Detect DuckDB 2.0+ PEG grammar headers from the DuckDB source tree being built
+# (never __has_include, which a system DuckDB installation could satisfy).
+if(DEFINED DuckDB_SOURCE_DIR)
+    set(ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR "${DuckDB_SOURCE_DIR}")
+else()
+    set(ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/duckdb")
+endif()
+if(EXISTS "${ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR}/src/include/duckdb/parser/grammar_extension.hpp"
+   AND EXISTS "${ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR}/src/include/duckdb/parser/peg/dialect_extension.hpp")
+    add_definitions(-DANOFOX_SIMILARITY_HAS_PEG_GRAMMAR=1)
+else()
+    add_definitions(-DANOFOX_SIMILARITY_HAS_PEG_GRAMMAR=0)
+endif()
+
 # Optional: Find OpenVINO for textual embeddings support
 find_package(OpenVINO QUIET)
 if(OpenVINO_FOUND)
@@ -64,6 +78,7 @@ set(EXTENSION_SOURCES
     src/modules/transactional_embeddings.cpp
     src/modules/universal_schema.cpp
     src/modules/duckpgq_integration.cpp
+    src/modules/similarity_grammar.cpp
 )
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})

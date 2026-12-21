@@ -20,13 +20,14 @@ arguments** (`items_table := 'items'`, not `'items'`). `cosine_floor` and
 | `maxsim(query_tokens, document_tokens)` | Late-interaction score: mean over query tokens of the best cosine over the document tokens |
 | `bhattacharyya(p MAP, q MAP)` | Σ √(p_k q_k): the soft label agreement used by the kernel |
 | `calibrated_cosine(a, b, floor)` | clip((cos − floor) / (1 − floor), 0, 1) |
-| `cosine_floor(table_name, column_name [, sample := 10000, seed := 7])` (table and column positional only) | `(floor, n_pairs)`: median cosine of distinct pairs. Exact when all pairs fit into `sample`, otherwise a seeded sample |
+| `cosine_floor(table_name, column_name [, sample := 10000, seed := 7])` (table and column positional only) | `(floor, n_pairs)`: median cosine of distinct pairs, clamped below at `0.0`. Exact when all pairs fit into `sample`, otherwise a seeded sample |
 | `classify_to_catalogue(...)` | `(tree_id, node_id, source, class_id, p, rank, margin, overridden)`, one row per item and class |
 | `vocabulary_review_queue(trees_table, decisions [, sources, overrides_table])` | `(wording, source, n_occurrences, n_trees_affected, top1, p1, top2, p2, margin, impact)`, highest impact first |
 | `apply_vocabulary_review(review_table [, overrides_table])` | The merged overrides; the review wins per wording and source |
 | `uncertain_decisions(decisions [, threshold \| share, top, texts_table, catalogue_table])` | `(tree_id, node_id, margin, request)` with `request` as JSON text. When the decisions carry tree ids, `texts_table` needs a `tree_id` column |
 
-`cosine_floor` returns `NULL` when fewer than two vectors make a pair, and can return `1.0`
+`cosine_floor` clamps negative medians to `0.0`, returns `NULL` when fewer than two vectors
+make a pair, rejects non-finite or NULL vector elements, and can return `1.0`
 when every sampled pair is identical. `calibrated_cosine` requires a floor below `1.0`;
 for an identical-vector corpus, cap the estimate (for example, `LEAST(floor, 0.999)`).
 For a `NULL` estimate, supply a floor chosen for the embedding model rather than treating
@@ -220,7 +221,7 @@ SELECT calibrated_cosine([1.0, 0.0], [0.8, 0.6], 0.5); -- 0.6
 
 *Table function*
 
-Estimates the cosine floor b of a vector corpus: the median cosine of pairs of distinct vectors. With at most `sample` pairs (default 10 000) all pairs count; otherwise `sample` pairs are drawn deterministically from `seed` (default 7). Returns floor and n_pairs. Use the floor with calibrated_cosine or as name_floor.
+Estimates the cosine floor b of a vector corpus: the median cosine of pairs of distinct vectors, clamped below at 0.0 (fewer than two usable vectors return NULL; non-finite or NULL vector elements are an error). With at most `sample` pairs (default 10 000) all pairs count; otherwise `sample` pairs are drawn deterministically from `seed` (default 7). Returns floor and n_pairs. Use the floor with calibrated_cosine or as name_floor.
 
 ```sql
 cosine_floor(table_name, column_name, sample, seed)

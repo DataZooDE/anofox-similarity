@@ -235,3 +235,5 @@ with `classify_to_catalogue` and `eval_ranking`.
 - [Scale and dedup](08-scale-and-dedup.md): large archives
 - API: [Evaluation](../api/15-evaluation.md)
 - [Examples](../../examples/evaluation)
+
+> **Deep dive →** [Evaluation and scale](../concepts/evaluation-and-scale.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#5-tiers-46-at-a-glance)

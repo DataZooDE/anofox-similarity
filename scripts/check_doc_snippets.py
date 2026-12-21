@@ -38,7 +38,8 @@ a reader will quote; leave run-to-run-variable values (bootstrap bounds) unasser
 Status per block: PASS, FAIL, EXPECTED-ERROR (keyed in expected_errors.txt by
 "file<TAB>first SQL line"; such a block must fail), SYNOPSIS (keyed in synopsis.txt; a signature
 or placeholder, not run), SKIP-NETWORK, SKIP-VERSION (first line `-- DuckDB 2.0+` on an older
-binary), SKIP-AFTER-FAIL (in a guide or concepts page, a block after the first FAIL: not run, so
+binary, or DuckDB 2.0+ PEG grammar when active_grammar_extensions is absent or
+DOC_SNIPPETS_FORCE_NO_PEG=1), SKIP-AFTER-FAIL (in a guide or concepts page, a block after the first FAIL: not run, so
 the first failure is the one reported). A default scan also reports STALE keys in the support files.
 
 Writes a TSV (status, file, line, first SQL line, detail) to --out (default
@@ -61,11 +62,48 @@ FIXTURES_FILE = os.path.join(SUPPORT_DIR, "fixtures.sql")
 EXPECTED_ERRORS_FILE = os.path.join(SUPPORT_DIR, "expected_errors.txt")
 SYNOPSIS_FILE = os.path.join(SUPPORT_DIR, "synopsis.txt")
 REMOVED_NAMES_FILE = os.path.join(SUPPORT_DIR, "removed_names.txt")
-# The built shell has the extension linked in. In CI, DUCKDB names a stock DuckDB CLI and
-# ANOFOX_EXTENSION the .duckdb_extension artifact to load into it.
+# The DuckDB 1.5.6 shell built here has the extension linked in; the 2.0 shell does not, so
+# auto-detect the sibling .duckdb_extension when ANOFOX_EXTENSION is unset (matching run_examples.sh).
 DUCKDB_BIN = os.environ.get("DUCKDB") or os.path.join(REPO_ROOT, "build", "release", "duckdb")
 EXTENSION = os.environ.get("ANOFOX_EXTENSION")
-SHELL_ARGS = [DUCKDB_BIN, "-unsigned"] + (["-cmd", f"LOAD '{EXTENSION}'"] if EXTENSION else [])
+_extension_resolved = bool(EXTENSION)
+
+
+def resolve_extension():
+    """Return the extension path to LOAD (or None if linked in or unavailable)."""
+    global EXTENSION, _extension_resolved
+    if _extension_resolved:
+        return EXTENSION
+    _extension_resolved = True
+    if not os.path.exists(DUCKDB_BIN):
+        return None
+    env = dict(os.environ, DATAZOO_DISABLE_TELEMETRY="1")
+    env.pop("AI_AGENT", None)
+    env.pop("CLAUDECODE", None)
+    try:
+        res = subprocess.run(
+            [DUCKDB_BIN, "-unsigned", "-noheader", "-list", "-c",
+             "SET autoinstall_known_extensions = false; "
+             "SELECT 1 FROM duckdb_functions() WHERE function_name = 'tree_coverage' LIMIT 1;"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        if res.returncode == 0 and res.stdout.strip() == "1":
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    sibling = os.path.abspath(
+        os.path.join(os.path.dirname(DUCKDB_BIN), "extension", "anofox_similarity", "anofox_similarity.duckdb_extension")
+    )
+    if os.path.exists(sibling):
+        EXTENSION = sibling
+    return EXTENSION
+
+
+def shell_args():
+    ext = resolve_extension()
+    return [DUCKDB_BIN, "-unsigned"] + (["-cmd", f"LOAD '{ext}'"] if ext else [])
+
+
 DEFAULT_OUT = os.path.join(REPO_ROOT, "build", "doc-snippets.tsv")
 
 SKILLS_DIR = os.path.join("plugins", "anofox-similarity", "skills")
@@ -270,8 +308,9 @@ def run_block_safe(sql_text, timeout=120):
         # relative paths like test/data/... resolve as from the repository root
         for shared in ("test", "examples"):
             os.symlink(os.path.join(REPO_ROOT, shared), os.path.join(tmp_dir, shared))
+        ext = resolve_extension()
         env = dict(os.environ)
-        if not EXTENSION:  # a loaded artifact may need the real extension cache (vss)
+        if not ext:  # a loaded artifact may need the real extension cache (vss)
             env["HOME"] = tmp_dir
         env["DATAZOO_DISABLE_TELEMETRY"] = "1"
         env.pop("AI_AGENT", None)
@@ -280,11 +319,11 @@ def run_block_safe(sql_text, timeout=120):
         # already installed (json, icu) autoload as they would for a user; nothing is downloaded
         real_cache = os.path.join(os.path.expanduser("~"), ".duckdb", "extensions")
         # (the dev build has autoload off; a stock DuckDB has it on and json built in)
-        cache = f"SET extension_directory = '{real_cache}';\nSET autoload_known_extensions = true;\n" if os.path.isdir(real_cache) and not EXTENSION else ""
+        cache = f"SET extension_directory = '{real_cache}';\nSET autoload_known_extensions = true;\n" if os.path.isdir(real_cache) and not ext else ""
         full_sql = "SET autoinstall_known_extensions = false;\n" + cache + sql_text
         try:
             result = subprocess.run(
-                SHELL_ARGS + ["-bail", "-list", "-noheader", ":memory:"],
+                shell_args() + ["-bail", "-list", "-noheader", ":memory:"],
                 input=full_sql,
                 cwd=tmp_dir,
                 capture_output=True,
@@ -319,7 +358,49 @@ def query_duckdb_major():
 
 
 V2_ONLY_RE = re.compile(r"\A\s*--\s*DuckDB 2\.0\+")
+PEG_SETTING_RE = re.compile(r"\bSET\s+(?:active_grammar_extensions|current_dialect)\s*=", re.IGNORECASE)
+REQUIRES_RE = re.compile(r"^\s*--\s*requires:\s*([A-Za-z0-9_,\s-]+)", re.IGNORECASE | re.MULTILINE)
+NEW_SESSION_RE = re.compile(r"\A\s*--\s*doc-snippets:\s*new session", re.IGNORECASE)
+NEW_SESSION_HTML_RE = re.compile(r"^\s*<!--\s*doc-snippets:\s*new session\s*-->\s*$", re.IGNORECASE)
 EXPECT_RE = re.compile(r"^\s*--\s*=>\s?(.*)$", re.MULTILINE)
+
+_peg_supported = None
+
+
+def supports_peg_grammar():
+    """Detect whether the built DuckDB supports DuckDB 2.0+ PEG grammar extensions."""
+    global _peg_supported
+    if _peg_supported is not None:
+        return _peg_supported
+    if os.environ.get("DOC_SNIPPETS_FORCE_NO_PEG", "").strip() in ("1", "true", "yes"):
+        _peg_supported = False
+        return _peg_supported
+    rc, out, _ = run_block_safe(
+        "SELECT count(*) FROM duckdb_settings() WHERE name = 'active_grammar_extensions';\n",
+        timeout=30,
+    )
+    _peg_supported = rc == 0 and out.strip() == "1"
+    return _peg_supported
+
+
+def uses_peg_grammar(block_text):
+    """True when a SQL block activates or explicitly requires DuckDB 2.0+ PEG grammar support."""
+    if PEG_SETTING_RE.search(block_text):
+        return True
+    for m in REQUIRES_RE.finditer(block_text):
+        for item in re.split(r"[\s,]+", m.group(1).strip()):
+            if item.lower() == "peg_grammar":
+                return True
+    return False
+
+
+def has_new_session_marker(lines, start_line, block_text):
+    if NEW_SESSION_RE.search(block_text):
+        return True
+    prev = start_line - 1
+    while prev >= 0 and not lines[prev].strip():
+        prev -= 1
+    return prev >= 0 and bool(NEW_SESSION_HTML_RE.match(lines[prev]))
 
 
 def expected_rows(block_text):
@@ -525,6 +606,7 @@ def main():
     removed_names = load_removed_names(REMOVED_NAMES_FILE)
     registered_names = query_registered_function_names()
     duckdb_major = query_duckdb_major()
+    peg_ok = supports_peg_grammar()
 
     rows = []  # (status, file, line, first_sql_line, detail)
     status_counts = {"PASS": 0, "FAIL": 0, "EXPECTED-ERROR": 0, "SYNOPSIS": 0, "SKIP-NETWORK": 0, "SKIP-VERSION": 0,
@@ -553,18 +635,25 @@ def main():
             status_counts["FAIL"] += 1
 
         # --- SQL fence execution ---
+        file_lines = text.splitlines()
         blocks = extract_sql_blocks(text)
         setup_accum = []  # list of (created_name, block_text)
         sequential = is_sequential(rel_path)
         passed_before = []  # sequential files: earlier blocks that passed, in order
         failed_at = None  # sequential files: the line of the first FAIL
+        session_needs_peg = False
 
         for block_text, start_line in blocks:
+            if sequential and has_new_session_marker(file_lines, start_line, block_text):
+                passed_before = []
+                failed_at = None
+                session_needs_peg = False
             key = f"{rel_path}\t{first_non_comment_line(block_text)}"
             all_block_keys.add(key)
             is_placeholder = bool(PLACEHOLDER_ELLIPSIS_RE.search(block_text))
             is_setup_only = bool(SETUP_RE.search(block_text)) and not is_placeholder
             first_line_trunc = first_non_comment_line(block_text)[:100]
+            block_needs_peg = uses_peg_grammar(block_text) or (sequential and session_needs_peg)
 
             skipped = skip_after_fail(sequential, failed_at)
             if skipped:
@@ -578,6 +667,11 @@ def main():
             elif V2_ONLY_RE.search(block_text) and duckdb_major < 2:
                 status = "SKIP-VERSION"
                 detail = "DuckDB 2.0+ block, binary is older"
+            elif block_needs_peg and not peg_ok:
+                status = "SKIP-VERSION"
+                detail = "needs DuckDB 2.0+ PEG grammar"
+                if sequential:
+                    session_needs_peg = True
             elif key in synopsis_keys:
                 status = "SYNOPSIS"
                 detail = "narrative placeholder, not executed"
@@ -667,7 +761,8 @@ def main():
     t = status_counts.get("STALE", 0)
     af = status_counts.get("SKIP-AFTER-FAIL", 0)
     after = f", {af} SKIP-AFTER-FAIL" if af else ""
-    print(f"check_doc_snippets: {p} PASS, {fcount} FAIL, {e} EXPECTED-ERROR, {s} SYNOPSIS, {n} SKIP-NETWORK, {v} SKIP-VERSION, {t} STALE{after}")
+    peg_label = "PEG=on" if peg_ok else "PEG=off"
+    print(f"check_doc_snippets ({peg_label}): {p} PASS, {fcount} FAIL, {e} EXPECTED-ERROR, {s} SYNOPSIS, {n} SKIP-NETWORK, {v} SKIP-VERSION, {t} STALE{after}")
 
     return 1 if (fcount or t) else 0
 

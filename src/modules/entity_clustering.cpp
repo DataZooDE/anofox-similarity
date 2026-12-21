@@ -145,14 +145,23 @@ unique_ptr<TableRef> ClusterMatchesBindReplace(ClientContext &context, TableFunc
 	// every entity of the pairs table takes part; pairs at or above the threshold join clusters
 	auto sql = StringUtil::Format(R"(
 		WITH p AS (SELECT CAST(%s AS VARCHAR) AS a, CAST(%s AS VARCHAR) AS b, CAST(%s AS DOUBLE) AS s FROM %s),
-		entities AS (SELECT a AS e FROM p WHERE a IS NOT NULL UNION SELECT b FROM p WHERE b IS NOT NULL),
+		guard AS (
+			SELECT CASE WHEN EXISTS (SELECT 1 FROM p WHERE s IS NOT NULL AND NOT isfinite(s))
+			            THEN error('cluster_matches: score_col contains non-finite values (NaN or Inf)') END AS g
+		),
+		entities AS (
+			SELECT a AS e FROM p CROSS JOIN guard WHERE guard.g IS NULL AND a IS NOT NULL
+			UNION
+			SELECT b FROM p CROSS JOIN guard WHERE guard.g IS NULL AND b IS NOT NULL
+		),
 		edges AS (
-			SELECT a, b FROM p WHERE s >= %s AND a IS NOT NULL AND b IS NOT NULL
+			SELECT a, b FROM p CROSS JOIN guard WHERE guard.g IS NULL AND s >= %s AND a IS NOT NULL AND b IS NOT NULL
 			UNION ALL SELECT e, e FROM entities
 		),
 		components AS (SELECT unnest(connected_components(list(struct_pack(a := a, b := b)))) AS c FROM edges)
 		SELECT c.entity_id AS entity_id, c.cluster_id AS cluster_id, count(*) OVER (PARTITION BY c.cluster_id) AS cluster_size
-		FROM components
+		FROM components CROSS JOIN guard
+		WHERE guard.g IS NULL
 		ORDER BY entity_id
 	)",
 	                              left, right, score, QuotedIdentifier(table), DoubleLiteral(threshold));

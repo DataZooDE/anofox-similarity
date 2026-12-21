@@ -225,11 +225,12 @@ unique_ptr<TableRef> CosineFloorBindReplace(ClientContext &context, TableFunctio
 	auto table = ValidateSQLIdentifierPath(input.inputs[0].GetValue<string>(), "table");
 	auto column = input.inputs[1].GetValue<string>();
 	ValidateSQLIdentifierPath(column, "column");
-	if (column.find('.') != string::npos) {
+	if (SplitIdentifierPath(column).size() != 1) {
 		throw BinderException("%s: column must be a plain column name", fn);
 	}
 	if (!TableExists(context, table)) {
-		throw BinderException("%s: table '%s' does not exist", fn, table);
+		throw BinderException("%s: table '%s' does not exist (if '%s' is a CTE, materialize it as a TEMP TABLE or VIEW)",
+		                      fn, table, table);
 	}
 	ValidateTableColumns(context, table, {column}, "table");
 	CoverageParamReader named {context, input.named_parameters, fn};
@@ -242,10 +243,20 @@ unique_ptr<TableRef> CosineFloorBindReplace(ClientContext &context, TableFunctio
 	// exact median over all pairs when they fit into the sample; otherwise pairs drawn from a
 	// seeded hash of the pair number (never a vector with itself)
 	auto sql = StringUtil::Format(R"(
-		WITH v AS (
+		WITH raw_v AS (
+			SELECT CAST(%s AS DOUBLE[]) AS vec FROM %s
+		),
+		guard AS (
+			SELECT CASE WHEN EXISTS (
+				SELECT 1 FROM raw_v WHERE vec IS NOT NULL AND len([e FOR e IN vec IF e IS NULL OR NOT isfinite(e)]) > 0
+			) THEN error('cosine_floor: vectors must not contain non-finite or NULL elements') END AS g
+		),
+		v AS (
 			SELECT x.vec, row_number() OVER (ORDER BY hash(CAST(x.vec AS VARCHAR)), CAST(x.vec AS VARCHAR)) - 1 AS i
-			FROM (SELECT CAST(%s AS DOUBLE[]) AS vec FROM %s) x
-			WHERE x.vec IS NOT NULL AND list_dot_product(x.vec, x.vec) > 0
+			FROM raw_v x CROSS JOIN guard
+			WHERE guard.g IS NULL
+			  AND x.vec IS NOT NULL
+			  AND len([e FOR e IN x.vec IF e IS NOT NULL AND e != 0.0]) > 0
 		),
 		n AS (SELECT count(*) AS n FROM v),
 		exact AS (
@@ -260,7 +271,9 @@ unique_ptr<TableRef> CosineFloorBindReplace(ClientContext &context, TableFunctio
 		),
 		sampled AS (SELECT list_cosine_similarity(x.vec, y.vec) AS c FROM drawn d JOIN v x ON x.i = d.a JOIN v y ON y.i = d.b),
 		pairs AS (SELECT c FROM exact UNION ALL SELECT c FROM sampled)
-		SELECT median(c) AS floor, count(*) AS n_pairs FROM pairs
+		SELECT CASE WHEN median(c) IS NULL THEN NULL ELSE GREATEST(0.0, median(c)) END AS floor, count(*) AS n_pairs
+		FROM pairs CROSS JOIN guard
+		WHERE guard.g IS NULL
 	)",
 	                              col, QuotedIdentifier(table), (long long)sample, (long long)seed, (long long)seed,
 	                              (long long)seed, (long long)sample, (long long)sample);
@@ -357,11 +370,13 @@ ClassifyParams ReadClassifyParams(const CoverageParamReader &r) {
 	return p;
 }
 
-//! items (tree_id, node_id, source, label, vec, tokens): items without a vector are skipped.
+//! items (tree_id, node_id, source, item_source, label, vec, tokens): items without a vector are skipped.
 string ClassifyItemsSQL(const ClassifyParams &p) {
 	return StringUtil::Format(
-	    "SELECT %s AS tree_id, CAST(node_id AS VARCHAR) AS node_id, %s AS source, %s AS label, %s AS vec, %s AS tokens "
+	    "SELECT %s AS tree_id, CAST(node_id AS VARCHAR) AS node_id, %s AS source, "
+	    "CASE WHEN %s IS NULL THEN %s END AS item_source, %s AS label, %s AS vec, %s AS tokens "
 	    "FROM %s WHERE %s IS NOT NULL",
+	    CastOrNullSQL(p.items_tree, "tree_id", "VARCHAR"), CastOrNullSQL(p.items_source, "source", "VARCHAR"),
 	    CastOrNullSQL(p.items_tree, "tree_id", "VARCHAR"), CastOrNullSQL(p.items_source, "source", "VARCHAR"),
 	    CastOrNullSQL(p.items_label, "label", "VARCHAR"), CastOrNullSQL(p.items_vec, "vec", "DOUBLE[]"),
 	    CastOrNullSQL(p.late, "tokens", "DOUBLE[][]"), QuotedIdentifier(p.items), p.late ? "tokens" : "vec");
@@ -393,44 +408,50 @@ string ClassifyCatalogueSQL(const ClassifyParams &p) {
 //! vectors stay as they are (a mean of one or two items would cancel their content).
 string CentredVectorsSQL(const ClassifyParams &p) {
 	if (p.late) {
-		return "SELECT tree_id, node_id, NULL::DOUBLE[] AS vec FROM items";
+		return "SELECT it.tree_id, it.node_id, it.item_source, NULL::DOUBLE[] AS vec "
+		       "FROM items it CROSS JOIN item_guard WHERE item_guard.g IS NULL";
 	}
 	if (!p.centre) {
-		return "SELECT tree_id, node_id, vec FROM items";
+		return "SELECT it.tree_id, it.node_id, it.item_source, it.vec "
+		       "FROM items it CROSS JOIN item_guard WHERE item_guard.g IS NULL";
 	}
 	return StringUtil::Format(R"(
-			WITH el AS (SELECT tree_id, node_id, source, unnest(vec) AS v, generate_subscripts(vec, 1) AS i FROM items),
+			WITH el AS (
+				SELECT it.tree_id, it.node_id, it.source, it.item_source, unnest(it.vec) AS v, generate_subscripts(it.vec, 1) AS i
+				FROM items it CROSS JOIN item_guard WHERE item_guard.g IS NULL
+			),
 			n_source AS (SELECT source, count(*) AS n FROM items GROUP BY ALL),
 			n_batch AS (SELECT count(*) AS n FROM items),
 			source_mean AS (SELECT source, i, avg(v) AS m FROM el GROUP BY ALL),
 			batch_mean AS (SELECT i, avg(v) AS m FROM el GROUP BY i)
-			SELECT e.tree_id, e.node_id,
+			SELECT e.tree_id, e.node_id, e.item_source,
 			       list(e.v - CASE WHEN ns.n >= %lld THEN sm.m WHEN (SELECT n FROM n_batch) >= %lld THEN bm.m ELSE 0 END
 			            ORDER BY e.i) AS vec
 			FROM el e
 			JOIN n_source ns ON ns.source IS NOT DISTINCT FROM e.source
 			JOIN source_mean sm ON sm.source IS NOT DISTINCT FROM e.source AND sm.i = e.i
 			JOIN batch_mean bm ON bm.i = e.i
-			GROUP BY e.tree_id, e.node_id)",
+			GROUP BY e.tree_id, e.node_id, e.item_source)",
 	                          (long long)p.min_source_items, (long long)p.min_source_items);
 }
 
 //! Step 2: the similarity of every item to every class.
 string SimilaritySQL(const ClassifyParams &p) {
 	if (p.late) {
-		return "SELECT i.tree_id, i.node_id, k.class_id, maxsim(i.tokens, k.tokens) AS s FROM items i CROSS JOIN catalogue k";
+		return "SELECT i.tree_id, i.node_id, i.item_source, k.class_id, maxsim(i.tokens, k.tokens) AS s "
+		       "FROM items i CROSS JOIN catalogue k CROSS JOIN item_guard WHERE item_guard.g IS NULL";
 	}
-	return "SELECT v.tree_id, v.node_id, k.class_id, CASE WHEN list_dot_product(v.vec, v.vec) > 0 AND "
+	return "SELECT v.tree_id, v.node_id, v.item_source, k.class_id, CASE WHEN list_dot_product(v.vec, v.vec) > 0 AND "
 	       "list_dot_product(k.vec, k.vec) > 0 THEN list_cosine_similarity(v.vec, k.vec) ELSE 0 END AS s "
-	       "FROM vectors v CROSS JOIN catalogue k";
+	       "FROM vectors v CROSS JOIN catalogue k CROSS JOIN item_guard WHERE item_guard.g IS NULL";
 }
 
 //! Step 3: the attribute-template bonus: the mean over the item's attributes of the best
 //! same-dimension template (name similarity by calibrated cosine, or 1 without vectors).
 string TemplateBonusSQL(const ClassifyParams &p) {
 	if (p.attrs.empty() || p.templates.empty() || p.beta <= 0) {
-		return "SELECT NULL::VARCHAR AS tree_id, NULL::VARCHAR AS node_id, NULL::VARCHAR AS class_id, "
-		       "NULL::DOUBLE AS b WHERE false";
+		return "SELECT NULL::VARCHAR AS tree_id, NULL::VARCHAR AS node_id, NULL::VARCHAR AS item_source, "
+		       "NULL::VARCHAR AS class_id, NULL::DOUBLE AS b WHERE false";
 	}
 	string tree_join = p.attrs_tree ? "i.tree_id IS NOT DISTINCT FROM CAST(a.tree_id AS VARCHAR)" : "true";
 	string tnames = p.template_names.empty() ? "[NULL::VARCHAR]" : "[" + StringUtil::Join(p.template_names, ", ") + "]";
@@ -445,19 +466,20 @@ string TemplateBonusSQL(const ClassifyParams &p) {
 	}
 	return StringUtil::Format(R"(
 			WITH ia AS (
-				SELECT i.tree_id, i.node_id, row_number() OVER () AS a_id, %s AS name, CAST(a.dimension AS VARCHAR) AS dimension
+				SELECT i.tree_id, i.node_id, i.item_source, row_number() OVER () AS a_id, %s AS name, CAST(a.dimension AS VARCHAR) AS dimension
 				FROM items i JOIN %s a ON CAST(a.node_id AS VARCHAR) = i.node_id AND %s
 			),
-			n_attrs AS (SELECT tree_id, node_id, count(*) AS n FROM ia GROUP BY ALL),
+			n_attrs AS (SELECT tree_id, node_id, item_source, count(*) AS n FROM ia GROUP BY ALL),
 			t AS (SELECT DISTINCT CAST(class_id AS VARCHAR) AS class_id, CAST(dimension AS VARCHAR) AS dimension,
 			             unnest(%s) AS tname FROM %s),
 			best AS (
-				SELECT ia.tree_id, ia.node_id, ia.a_id, t.class_id, max(%s) AS s
+				SELECT ia.tree_id, ia.node_id, ia.item_source, ia.a_id, t.class_id, max(%s) AS s
 				FROM ia JOIN t ON t.dimension = ia.dimension%s
 				GROUP BY ALL
 			)
-			SELECT b.tree_id, b.node_id, b.class_id, sum(b.s) / any_value(n.n) AS b
+			SELECT b.tree_id, b.node_id, b.item_source, b.class_id, sum(b.s) / any_value(n.n) AS b
 			FROM best b JOIN n_attrs n ON n.tree_id IS NOT DISTINCT FROM b.tree_id AND n.node_id = b.node_id
+			                          AND n.item_source IS NOT DISTINCT FROM b.item_source
 			GROUP BY ALL)",
 	                          CastOrNullSQL(p.attrs_name, "name", "VARCHAR", "a"), QuotedIdentifier(p.attrs), tree_join,
 	                          tnames, QuotedIdentifier(p.templates), s_name, vec_joins);
@@ -468,26 +490,52 @@ string ForcedClassesSQL(const ClassifyParams &p) {
 	vector<string> parts;
 	if (!p.overrides.empty()) {
 		parts.push_back(StringUtil::Format(
-		    "SELECT i.tree_id, i.node_id, first(CAST(o.class_id AS VARCHAR) ORDER BY %s, CAST(o.class_id AS VARCHAR)) "
+		    "SELECT i.tree_id, i.node_id, i.item_source, first(CAST(o.class_id AS VARCHAR) ORDER BY %s, CAST(o.class_id AS VARCHAR)) "
 		    "AS cls, 2 AS prio FROM items i JOIN %s o ON CAST(o.wording AS VARCHAR) = i.label%s GROUP BY ALL",
 		    p.overrides_source ? "o.source IS NULL" : "1", QuotedIdentifier(p.overrides),
 		    p.overrides_source ? " AND (o.source IS NULL OR CAST(o.source AS VARCHAR) = i.source)" : ""));
 	}
 	if (!p.answers.empty()) {
 		parts.push_back(StringUtil::Format(
-		    "SELECT i.tree_id, i.node_id, first(CAST(d.class_id AS VARCHAR) ORDER BY CAST(d.class_id AS VARCHAR)) AS cls, "
+		    "SELECT i.tree_id, i.node_id, i.item_source, first(CAST(d.class_id AS VARCHAR) ORDER BY CAST(d.class_id AS VARCHAR)) AS cls, "
 		    "1 AS prio FROM items i JOIN %s d ON CAST(d.node_id AS VARCHAR) = i.node_id%s GROUP BY ALL",
 		    QuotedIdentifier(p.answers),
 		    p.answers_tree ? " AND i.tree_id IS NOT DISTINCT FROM CAST(d.tree_id AS VARCHAR)" : ""));
 	}
 	if (parts.empty()) {
-		return "SELECT NULL::VARCHAR AS tree_id, NULL::VARCHAR AS node_id, NULL::VARCHAR AS cls WHERE false";
+		return "SELECT NULL::VARCHAR AS tree_id, NULL::VARCHAR AS node_id, NULL::VARCHAR AS item_source, NULL::VARCHAR AS cls WHERE false";
 	}
-	return "SELECT tree_id, node_id, first(cls ORDER BY prio) AS cls FROM (" + StringUtil::Join(parts, " UNION ALL ") +
-	       ") GROUP BY ALL";
+	return "SELECT tree_id, node_id, item_source, first(cls ORDER BY prio) AS cls FROM (" +
+	       StringUtil::Join(parts, " UNION ALL ") + ") GROUP BY ALL";
 }
 
-//! Integrity checks of the inputs, as one value the final SELECT depends on.
+//! Integrity checks of the items table, evaluated before vector centring or similarity so
+//! duplicate items fail cleanly instead of concatenating vectors to the wrong dimension.
+string ClassifyItemGuardSQL(const ClassifyParams &p) {
+	string col = p.late ? "tokens" : "vec";
+	string bad = p.late ? StringUtil::Format("%s IS NULL OR len([x FOR x IN flatten(%s) IF x IS NULL OR NOT isfinite(x)]) > 0",
+	                                         col, col)
+	                    : StringUtil::Format("%s IS NULL OR len([x FOR x IN %s IF x IS NULL OR NOT isfinite(x)]) > 0",
+	                                         col, col);
+	string empty = p.late ? StringUtil::Format(
+	                            "%s IS NOT NULL AND len([t FOR t IN %s IF t IS NOT NULL AND len(t) > 0]) = 0", col, col)
+	                      : string("false");
+	return StringUtil::Format(R"(
+			SELECT CASE
+				WHEN EXISTS (SELECT 1 FROM items WHERE node_id IS NULL)
+					THEN error('classify_to_catalogue: node_id must not be NULL in items_table')
+				WHEN EXISTS (SELECT 1 FROM items GROUP BY tree_id, node_id, item_source HAVING count(*) > 1)
+					THEN error('classify_to_catalogue: items_table has a duplicate item (tree_id, node_id) ''' ||
+					           (SELECT min(node_id) FROM (SELECT node_id FROM items GROUP BY tree_id, node_id, item_source HAVING count(*) > 1)) || '''')
+				WHEN EXISTS (SELECT 1 FROM items WHERE %s)
+					THEN error('classify_to_catalogue: items_table has an empty token list')
+				WHEN EXISTS (SELECT 1 FROM items WHERE %s)
+					THEN error('classify_to_catalogue: items_table has non-finite or NULL vector elements')
+			END AS g)",
+	                          empty, bad);
+}
+
+//! Integrity checks of the catalogue and forced classes, as one value the final SELECT depends on.
 string ClassifyGuardSQL(const ClassifyParams &p) {
 	string col = p.late ? "tokens" : "vec";
 	string bad = p.late ? StringUtil::Format("%s IS NULL OR len([x FOR x IN flatten(%s) IF x IS NULL OR NOT isfinite(x)]) > 0",
@@ -509,20 +557,11 @@ string ClassifyGuardSQL(const ClassifyParams &p) {
 					THEN error('classify_to_catalogue: catalogue_table has an empty token list')
 				WHEN EXISTS (SELECT 1 FROM catalogue WHERE %s)
 					THEN error('classify_to_catalogue: catalogue_table has non-finite, NULL or missing vector elements')
-				WHEN EXISTS (SELECT 1 FROM items WHERE node_id IS NULL)
-					THEN error('classify_to_catalogue: node_id must not be NULL in items_table')
-				WHEN EXISTS (SELECT 1 FROM items GROUP BY tree_id, node_id HAVING count(*) > 1)
-					THEN error('classify_to_catalogue: items_table has a duplicate item (tree_id, node_id) ''' ||
-					           (SELECT min(node_id) FROM (SELECT node_id FROM items GROUP BY tree_id, node_id HAVING count(*) > 1)) || '''')
-				WHEN EXISTS (SELECT 1 FROM items WHERE %s)
-					THEN error('classify_to_catalogue: items_table has an empty token list')
-				WHEN EXISTS (SELECT 1 FROM items WHERE %s)
-					THEN error('classify_to_catalogue: items_table has non-finite or NULL vector elements')
 				WHEN EXISTS (SELECT 1 FROM forced WHERE cls NOT IN (SELECT class_id FROM catalogue))
 					THEN error('classify_to_catalogue: class ''' || (SELECT min(cls) FROM forced WHERE cls NOT IN (SELECT class_id FROM catalogue)) ||
 					           ''' from overrides_table or answers_table is not in catalogue_table')
 			END AS g)",
-	                          empty, bad, empty, bad);
+	                          empty, bad);
 }
 
 unique_ptr<TableRef> ClassifyBindReplace(ClientContext &context, TableFunctionBindInput &input) {
@@ -533,46 +572,52 @@ unique_ptr<TableRef> ClassifyBindReplace(ClientContext &context, TableFunctionBi
 	// reviewed classes give a one-hot distribution
 	string scoring = StringUtil::Format(R"(
 		zs AS (
-			SELECT tree_id, node_id, class_id,
+			SELECT tree_id, node_id, item_source, class_id,
 			       (s - avg(s) OVER w) / CASE WHEN stddev_pop(s) OVER w > 1e-12 THEN stddev_pop(s) OVER w ELSE 1 END AS z
-			FROM sims WINDOW w AS (PARTITION BY tree_id, node_id)
+			FROM sims WINDOW w AS (PARTITION BY tree_id, node_id, item_source)
 		),
 		scored AS (
-			SELECT z.tree_id, z.node_id, z.class_id, z.z + %s * COALESCE(b.b, 0) AS score
+			SELECT z.tree_id, z.node_id, z.item_source, z.class_id, z.z + %s * COALESCE(b.b, 0) AS score
 			FROM zs z LEFT JOIN bonus b ON b.tree_id IS NOT DISTINCT FROM z.tree_id AND b.node_id = z.node_id
+			                             AND b.item_source IS NOT DISTINCT FROM z.item_source
 			                             AND b.class_id = z.class_id
 		),
 		e AS (
-			SELECT *, exp((score - max(score) OVER (PARTITION BY tree_id, node_id)) / %s) AS e FROM scored
+			SELECT *, exp((score - max(score) OVER (PARTITION BY tree_id, node_id, item_source)) / %s) AS e FROM scored
 		),
 		probs AS (
-			SELECT e.tree_id, e.node_id, e.class_id,
-			       CASE WHEN f.cls IS NULL THEN e.e / sum(e.e) OVER (PARTITION BY e.tree_id, e.node_id)
+			SELECT e.tree_id, e.node_id, e.item_source, e.class_id,
+			       CASE WHEN f.cls IS NULL THEN e.e / sum(e.e) OVER (PARTITION BY e.tree_id, e.node_id, e.item_source)
 			            WHEN f.cls = e.class_id THEN 1.0 ELSE 0.0 END AS p,
 			       f.cls IS NOT NULL AS overridden
 			FROM e LEFT JOIN forced f ON f.tree_id IS NOT DISTINCT FROM e.tree_id AND f.node_id = e.node_id
+			                         AND f.item_source IS NOT DISTINCT FROM e.item_source
 		),
 		ranked AS (
-			SELECT *, row_number() OVER (PARTITION BY tree_id, node_id ORDER BY p DESC, class_id) AS rank FROM probs
+			SELECT *, row_number() OVER (PARTITION BY tree_id, node_id, item_source ORDER BY p DESC, class_id) AS rank FROM probs
 		),
 		margins AS (
-			SELECT tree_id, node_id,
+			SELECT tree_id, node_id, item_source,
 			       max(p) FILTER (WHERE rank = 1) - COALESCE(max(p) FILTER (WHERE rank = 2), 0) AS margin
 			FROM ranked GROUP BY ALL
 		))",
 	                                    DoubleLiteral(p.beta), DoubleLiteral(p.tau));
-	auto sql = "WITH items AS (" + ClassifyItemsSQL(p) + "),\n\t\tcatalogue AS (" + ClassifyCatalogueSQL(p) +
-	           "),\n\t\tvectors AS (" + CentredVectorsSQL(p) + "),\n\t\tsims AS (" + SimilaritySQL(p) +
-	           "),\n\t\tbonus AS (" + TemplateBonusSQL(p) + "),\n\t\tforced AS (" + ForcedClassesSQL(p) + ")," + scoring +
-	           ",\n\t\tguard AS (" + ClassifyGuardSQL(p) + R"()
+	auto sql = "WITH items AS (" + ClassifyItemsSQL(p) + "),\n\t\titem_guard AS (" + ClassifyItemGuardSQL(p) +
+	           "),\n\t\tcatalogue AS (" + ClassifyCatalogueSQL(p) + "),\n\t\tvectors AS (" + CentredVectorsSQL(p) +
+	           "),\n\t\tsims AS (" + SimilaritySQL(p) + "),\n\t\tbonus AS (" + TemplateBonusSQL(p) +
+	           "),\n\t\tforced AS (" + ForcedClassesSQL(p) + ")," + scoring + ",\n\t\tguard AS (" +
+	           ClassifyGuardSQL(p) + R"()
 		SELECT r.tree_id, r.node_id, i.source, r.class_id, r.p, r.rank, m.margin, r.overridden
 		FROM ranked r
 		JOIN margins m ON m.tree_id IS NOT DISTINCT FROM r.tree_id AND m.node_id = r.node_id
+		              AND m.item_source IS NOT DISTINCT FROM r.item_source
 		JOIN items i ON i.tree_id IS NOT DISTINCT FROM r.tree_id AND i.node_id = r.node_id
+		            AND i.item_source IS NOT DISTINCT FROM r.item_source
+		CROSS JOIN item_guard
 		CROSS JOIN guard
-		WHERE guard.g IS NULL)" +
+		WHERE item_guard.g IS NULL AND guard.g IS NULL)" +
 	           (p.top > 0 ? StringUtil::Format(" AND r.rank <= %lld", (long long)p.top) : string()) +
-	           "\n\t\tORDER BY r.tree_id, r.node_id, r.rank";
+	           "\n\t\tORDER BY r.tree_id, r.node_id, i.source, r.rank";
 	return CoverageSubquery(sql, context, reader.fn);
 }
 
@@ -606,10 +651,11 @@ void RegisterPivotClassifierFunctions(ExtensionLoader &loader) {
 
 	RegisterCoverageTableFunction(loader, "cosine_floor", {LogicalType::VARCHAR, LogicalType::VARCHAR}, {"table_name", "column_name"},
 	              CosineFloorBindReplace, {{"sample", LogicalType::BIGINT}, {"seed", LogicalType::BIGINT}},
-	              "Estimates the cosine floor b of a vector corpus: the median cosine of pairs of distinct vectors. "
-	              "With at most `sample` pairs (default 10 000) all pairs count; otherwise `sample` pairs "
-	              "are drawn deterministically from `seed` (default 7). Returns floor and n_pairs. Use the floor with "
-	              "calibrated_cosine or as name_floor.",
+	              "Estimates the cosine floor b of a vector corpus: the median cosine of pairs of distinct vectors, "
+	              "clamped below at 0.0 (fewer than two usable vectors return NULL; non-finite or NULL vector elements "
+	              "are an error). With at most `sample` pairs (default 10 000) all pairs count; otherwise `sample` "
+	              "pairs are drawn deterministically from `seed` (default 7). Returns floor and n_pairs. Use the floor "
+	              "with calibrated_cosine or as name_floor.",
 	              {"SET VARIABLE name_floor = (SELECT floor FROM cosine_floor('name_vectors', 'vec'));"}, {"coverage", "classification"});
 
 	RegisterCoverageTableFunction(

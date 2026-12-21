@@ -30,6 +30,7 @@
 #include "modules/transactional_embeddings.hpp"
 #include "modules/multimodal_fusion.hpp"
 #include "modules/duckpgq_integration.hpp"
+#include "modules/similarity_grammar.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/connection.hpp"
 #include "telemetry.hpp"
@@ -164,6 +165,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	anofox::RegisterStatisticsMacros(loader);
 	anofox::RegisterPropertyGraphMacros(loader);
 	anofox::RegisterBOMTraversalMacros(loader);
+
+	// Register DuckDB 2.0+ PEG grammar & legacy dialect alias before the read-only guard
+	// so syntax extensions remain usable on read-only databases (no-op on DuckDB 1.5.6).
+	anofox::RegisterSimilarityPegGrammar(loader);
 
 	// --- Catalog-mutating (conn-based) registrations: SQL macros, infra tables, indexes ---
 	// These define most of the SQL-macro API and require a writable catalog.

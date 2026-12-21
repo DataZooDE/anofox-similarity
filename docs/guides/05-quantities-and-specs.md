@@ -343,3 +343,5 @@ SELECT count(*) AS n, count(*) FILTER (WHERE dimension IS NULL AND category IS N
 - [Coverage matching](04-coverage-matching.md): use parsed values in property trees
 - API: [Quantities](../api/11-quantities.md)
 - [Examples](../../examples/quantities)
+
+> **Deep dive →** [Quantities and bounds](../concepts/quantities-and-bounds.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#1-tier-1--inline-expressions--quantity-checks)

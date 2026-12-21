@@ -1,0 +1,759 @@
+# name: test/sql/peg_dialect/similarity_aas_erp_embed.test
+# description: Tiers 6 & 7: [SIMILARITY] AAS pipelines (TREES/ISSUES/QUALITY/HIERARCHY/
+#              FIND/EXPORT/COVERAGE RESULT/SUGGEST SEMANTIC ID), ERP SAP & D365 transforms,
+#              EMBED JACCARD AS VECTORS/ROWS + TEXTUAL/FUSED/TRANSACTIONAL/TS FEATURES/
+#              STATISTICS, SHOW SIMILARITY UNITS/STATISTICS/STATUS, SQL audit mode,
+#              read-only DB check, EXPLAIN check, and E2E industrial drive RFQ AAS scenario.
+# group: [peg_dialect]
+
+require anofox_similarity
+
+load {TEST_DIR}/similarity_peg_aas_erp.db
+
+statement ok
+SET active_grammar_extensions = ['similarity'];
+
+# ============================================================================
+# Setup: Industrial drive RFQ AAS fixtures, enrichment dicts, SAP & D365 tables
+# ============================================================================
+
+statement ok
+CREATE TABLE eclass_units AS
+SELECT * FROM read_csv('test/data/aas/scenario/eclass_units.csv');
+
+statement ok
+CREATE TABLE offer_blobs AS
+SELECT filename, content FROM read_blob('test/data/aas/scenario/offers/*');
+
+statement ok
+CREATE TABLE gold_verdicts AS
+SELECT * FROM read_csv('test/data/aas/scenario/gold_offer_verdicts.csv');
+
+statement ok
+CREATE TABLE shells AS SELECT * FROM (VALUES
+    ('https://lenvaro.example/aas/lx-8', 'Lenvaro_LX_8'),
+    ('https://driventa.example/aas/ds-12', 'Driventa_DS_12'),
+    ('https://kessler-antriebe.example/aas/ksd-10', 'Kessler_KSD_10'),
+    ('https://orbitec.example/aas/ox-6', 'Orbitec_OX_6')
+) t(candidate_id, offer);
+
+statement ok
+CREATE TABLE uncoded_names AS
+SELECT node_id, tree_id, label, vec::DOUBLE[] AS vec, tokens::DOUBLE[][] AS tokens
+FROM read_csv('test/data/aas/scenario/enrichment/uncoded_names.csv');
+
+statement ok
+CREATE TABLE eclass_examples AS
+SELECT class_id, label, vec::DOUBLE[] AS vec, exemplar_tokens::DOUBLE[][] AS exemplar_tokens
+FROM read_csv('test/data/aas/scenario/enrichment/dictionary_examples.csv');
+
+statement ok
+CREATE TABLE drive_cat AS SELECT * FROM (VALUES
+    ('0173-1#01-AAA001#001', 'PositionControlledMotion', 'Servo drive motion capability')
+) t(class_id, label, definition);
+
+# SAP ERP fixture (MARA, MAKT, MAST, STKO, STPO, STAS)
+statement ok
+CREATE TABLE sap_mara AS SELECT * FROM (VALUES
+    ('DRV-100', 'FERT', 'DRIVE', '20240115', NULL),
+    ('DRV-101', 'HALB', 'MOTOR', '20240201', NULL),
+    ('DRV-999', 'FERT', 'DRIVE', '20230101', 'X')
+) t(matnr, mtart, matkl, ersda, lvorm);
+
+statement ok
+CREATE TABLE sap_makt AS SELECT * FROM (VALUES
+    ('DRV-100', 'E', 'Servo Drive 10kW',   'SERVO DRIVE 10KW'),
+    ('DRV-100', 'D', 'Servoregler 10kW',   'SERVOREGLER 10KW'),
+    ('DRV-101', 'E', 'Rotor Module 10kW',  'ROTOR MODULE 10KW')
+) t(matnr, spras, maktx, maktg);
+
+statement ok
+CREATE TABLE sap_mast AS SELECT * FROM (VALUES
+    ('DRV-100', 'B00001', '01', '1')
+) t(matnr, stlnr, stlal, stlan);
+
+statement ok
+CREATE TABLE sap_stko AS SELECT * FROM (VALUES
+    ('B00001', '01', 'M', '20240101', '01', NULL, NULL)
+) t(stlnr, stlal, stlty, datuv, stkoz, lkenz, loekz);
+
+statement ok
+CREATE TABLE sap_stpo AS SELECT * FROM (VALUES
+    ('B00001', 'M', '0001', 'DRV-101', 1.0, 'EA', '20240101', '01', NULL),
+    ('B00001', 'M', '0002', 'BOLT-M8', 4.0, 'EA', '20240101', '01', NULL)
+) t(stlnr, stlty, stlkn, idnrk, menge, meins, datuv, stpoz, lkenz);
+
+statement ok
+CREATE TABLE sap_stas AS SELECT * FROM (VALUES
+    ('B00001', '01', 'M', '0001', '20240101', '01', NULL),
+    ('B00001', '01', 'M', '0002', '20240101', '01', 'X')
+) t(stlnr, stlal, stlty, stlkn, datuv, stasz, lkenz);
+
+# Dynamics 365 ERP fixture
+statement ok
+CREATE TABLE d365_invent AS SELECT * FROM (VALUES
+    ('DRV-200', 'Drive Assembly 200', 1),
+    ('DRV-201', 'Stator 200',         0),
+    ('DRV-202', 'Encoder 200',        0)
+) t(ItemId, ItemName, ItemType);
+
+statement ok
+CREATE TABLE d365_bom_version AS SELECT * FROM (VALUES
+    ('DRV-200', 'V-200', DATE '2024-01-01', DATE '1900-01-01', 1, 1)
+) t(ItemId, BOMId, FromDate, ToDate, Active, Approved);
+
+statement ok
+CREATE TABLE d365_bom_table AS SELECT * FROM (VALUES
+    ('V-200', 'SITE-DE')
+) t(BOMId, SiteId);
+
+statement ok
+CREATE TABLE d365_bom_lines AS SELECT * FROM (VALUES
+    ('V-200', 1, 'DRV-201', 2.0, 1.0, 'pcs', 0.0),
+    ('V-200', 2, 'DRV-202', 1.0, 1.0, 'pcs', 5.0)
+) t(BOMId, LineNum, ItemId, BOMQty, BOMQtySerie, UnitId, ScrapVar);
+
+statement ok
+CREATE TABLE sap_bom_edges AS
+SELECT parent_id, child_id, qty::DOUBLE AS quantity
+FROM sap_to_bom_items('sap_mast', 'sap_stko', 'sap_stpo', stas_table := 'sap_stas');
+
+statement ok
+CREATE TABLE sample_movements AS SELECT * FROM (VALUES
+    ('DRV-100', DATE '2025-01-06', 10.0, '261'),
+    ('DRV-100', DATE '2025-01-13', 12.0, '261'),
+    ('DRV-100', DATE '2025-01-20', 11.0, '261')
+) t(material_id, movement_date, quantity, movement_type);
+
+# ============================================================================
+# SQL audit mode checks (Tiers 6 & 7)
+# ============================================================================
+
+query T
+SELECT sql LIKE '%aas_to_trees%' AND sql LIKE '%list(u)%' AND sql LIKE '%EXCLUDE (attributes)%'
+FROM (AAS SQL TREES FROM 'test/data/aas/scenario/offers/*' UNITS eclass_units AS NODES);
+----
+true
+
+query T
+SELECT sql LIKE '%attrs_satisfying%' AND sql LIKE '%parse_quantity%'
+FROM (SIMILARITY AAS SQL FIND '0173-1#02-BAA120#008' SATISFYING 'mindestens 7637,1 mA' LANG 'de' IN tree_attributes WITH (tol := 0, soft_band := 0));
+----
+true
+
+query T
+SELECT sql LIKE '%sap_to_bom_items%' AND sql LIKE '%sap_stas%'
+FROM (SIMILARITY ERP SQL SAP BOM FROM (sap_mast, sap_stko, sap_stpo, STAS sap_stas));
+----
+true
+
+query T
+SELECT sql LIKE '%compute_jaccard_embeddings%' AND sql LIKE '%FLOAT[128]%'
+FROM (SIMILARITY EMBED SQL JACCARD FROM sap_bom_edges AS VECTORS);
+----
+true
+
+query T
+SELECT sql LIKE '%compute_transactional_embeddings%'
+FROM (SIMILARITY EMBED SQL TRANSACTIONAL FROM sample_movements WITH (time_window_days := 180));
+----
+true
+
+query T
+SELECT sql LIKE '%extract_ts_features%'
+FROM (SIMILARITY EMBED SQL TS FEATURES FROM sample_movements WITH (time_window_days := 180, min_observations := 2));
+----
+true
+
+query T
+SELECT sql LIKE '%recompute_embedding_statistics%'
+FROM (SIMILARITY EMBED SQL STATISTICS FROM sample_movements WITH (time_window_days := 180, min_observations := 2));
+----
+true
+
+query T
+SELECT sql LIKE '%compute_domain_specific_statistics%'
+FROM (SIMILARITY EMBED SQL STATISTICS FROM sample_movements DOMAIN ONLY WITH (time_window_days := 180, min_observations := 2));
+----
+true
+
+# ============================================================================
+# Tier 6 E2E: Industrial Drive RFQ 2026-117 (JSON + XML + AASX)
+# ============================================================================
+
+# Audit and quality checks (both short AAS and full SIMILARITY AAS aliases)
+query II
+SELECT
+    (SELECT count(*) FROM (
+        AAS ISSUES FROM 'test/data/aas/scenario/offers/*' UNITS eclass_units
+        EXCEPT
+        SELECT filename, i.* FROM (
+            SELECT filename, unnest(aas_issues(content, NULL, (SELECT list(u) FROM eclass_units u))) AS i
+            FROM read_blob('test/data/aas/scenario/offers/*')
+        )
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY AAS ISSUES FROM TABLE offer_blobs.content UNITS eclass_units
+        EXCEPT
+        SELECT i.* FROM (
+            SELECT unnest(aas_issues(content, NULL, (SELECT list(u) FROM eclass_units u))) AS i
+            FROM offer_blobs
+        )
+    ));
+----
+0	0
+
+query I
+SELECT count(*) FROM (
+    AAS QUALITY FROM 'test/data/aas/scenario/offers/*' UNITS eclass_units
+) WHERE n_values > 0;
+----
+6
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY AAS QUALITY FROM TABLE offer_blobs.content UNITS eclass_units
+) WHERE n_values > 0;
+----
+6
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        AAS HIERARCHY FROM 'test/data/aas/scenario/sealing/capability_taxonomy.aas.json'
+        EXCEPT
+        SELECT unnest(aas_class_hierarchy(content), recursive := true)
+        FROM read_text('test/data/aas/scenario/sealing/capability_taxonomy.aas.json')
+    )),
+    (SELECT count(*) FROM (
+        AAS HIERARCHY FROM 'test/data/aas/scenario/sealing/capability_taxonomy.aas.json'
+    ));
+----
+0	3
+
+# Load RFQ + 4 mixed-format offers cleanly using AS NODES / AS ATTRIBUTES (no nested unnest!)
+statement ok
+CREATE TABLE rfq_nodes AS
+AAS TREES FROM 'test/data/aas/scenario/rfq_2026_117.aas.json' ID 'RFQ-2026-117' AS NODES;
+
+statement ok
+CREATE TABLE rfq_attrs AS
+AAS TREES FROM 'test/data/aas/scenario/rfq_2026_117.aas.json' ID 'RFQ-2026-117' AS ATTRIBUTES;
+
+statement ok
+CREATE TABLE tree_nodes AS
+SELECT * FROM rfq_nodes
+UNION ALL
+SELECT * FROM (AAS TREES FROM 'test/data/aas/scenario/offers/*' UNITS eclass_units AS NODES);
+
+statement ok
+CREATE TABLE tree_attributes AS
+SELECT * FROM rfq_attrs
+UNION ALL
+SELECT * FROM (SIMILARITY AAS TREES FROM TABLE offer_blobs.content UNITS eclass_units AS ATTRIBUTES);
+
+# AS RAW check
+query I
+SELECT count(*) FROM (AAS TREES FROM 'test/data/aas/scenario/rfq_2026_117.aas.json' ID 'RFQ-2026-117' AS RAW);
+----
+1
+
+# Rank offers against RFQ-2026-117 and verify 24/24 verdicts against gold_offer_verdicts.csv
+statement ok
+CREATE TABLE rfq_trace AS
+COVER TREES 'RFQ-2026-117'
+FROM tree_nodes (ATTRS tree_attributes)
+AGAINST tree_nodes (ATTRS tree_attributes)
+CANDIDATES (
+    'https://lenvaro.example/aas/lx-8',
+    'https://driventa.example/aas/ds-12',
+    'https://kessler-antriebe.example/aas/ksd-10',
+    'https://orbitec.example/aas/ox-6'
+)
+USING TRACE
+WITH (labels := 'hard');
+
+query II
+SELECT count(*), count(*) FILTER ((t.attr_score >= 0.99) <> g.met)
+FROM rfq_trace t
+JOIN shells s USING (candidate_id)
+JOIN gold_verdicts g ON g.offer = s.offer AND g.requirement = t.attr_id;
+----
+24	0
+
+# COVER TREES ranking + exact SIMILARITY GAPS rows on RFQ-2026-117
+query TRI
+SELECT split_part(candidate_id, '/', 3), round(coverage, 3), n_gaps
+FROM (
+    COVER TREES 'RFQ-2026-117'
+    FROM tree_nodes (ATTRS tree_attributes)
+    AGAINST tree_nodes (ATTRS tree_attributes)
+    CANDIDATES (
+        'https://lenvaro.example/aas/lx-8',
+        'https://driventa.example/aas/ds-12',
+        'https://kessler-antriebe.example/aas/ksd-10',
+        'https://orbitec.example/aas/ox-6'
+    )
+    WITH (labels := 'hard')
+)
+ORDER BY rank;
+----
+lenvaro.example	1.0	0
+orbitec.example	0.75	1
+kessler-antriebe.example	0.625	2
+driventa.example	0.372	2
+
+query TT
+SELECT attr_id, rule
+FROM (
+    SIMILARITY GAPS 'RFQ-2026-117'
+    FROM tree_nodes (ATTRS tree_attributes)
+    AGAINST tree_nodes (ATTRS tree_attributes)
+    CANDIDATES ('https://driventa.example/aas/ds-12')
+    WITH (labels := 'hard')
+)
+ORDER BY attr_id;
+----
+AmbientTemperature	at_least
+Protocol	compat
+RatedCurrent	key_mismatch
+SafeTorqueOff	compat
+SupplyVoltage	within
+
+# Sealing taxonomy: AAS HIERARCHY -> COVER TREES ... HIERARCHY (CREDIT 0.5) on rfq_2026_204
+statement ok
+CREATE TABLE seal_nodes AS
+SELECT * FROM (AAS TREES FROM 'test/data/aas/scenario/sealing/rfq_2026_204.aas.json' ID 'RFQ-2026-204' AS NODES)
+UNION ALL
+SELECT * FROM (AAS TREES FROM 'test/data/aas/scenario/sealing/offers/*' AS NODES);
+
+statement ok
+CREATE TABLE seal_attrs AS
+SELECT * FROM (AAS TREES FROM 'test/data/aas/scenario/sealing/rfq_2026_204.aas.json' ID 'RFQ-2026-204' AS ATTRIBUTES)
+UNION ALL
+SELECT * FROM (AAS TREES FROM 'test/data/aas/scenario/sealing/offers/*' AS ATTRIBUTES);
+
+statement ok
+CREATE TABLE seal_hier AS
+AAS HIERARCHY FROM 'test/data/aas/scenario/sealing/capability_taxonomy.aas.json';
+
+query TRI
+SELECT split_part(candidate_id, '/', 3), round(coverage, 3), n_gaps
+FROM (
+    COVER TREES 'RFQ-2026-204'
+    FROM seal_nodes (ATTRS seal_attrs)
+    AGAINST seal_nodes (ATTRS seal_attrs)
+    CANDIDATES ('https://siegtech.example/aas/st-3', 'https://varipack.example/aas/vp-9')
+    HIERARCHY seal_hier (CREDIT 0.5)
+    WITH (labels := 'hard')
+)
+ORDER BY rank;
+----
+siegtech.example	1.0	0
+varipack.example	0.75	0
+
+# SIMILARITY TREES VALIDATE on loaded AAS trees
+query I
+SELECT count(*) FROM (SIMILARITY TREES VALIDATE seal_nodes (ATTRS seal_attrs));
+----
+0
+
+# AAS FIND: cross-release ECLASS IRI + reject LANG on non-literal operand
+query TTT
+SELECT split_part(tree_id, '/', 3), value, satisfied
+FROM (
+    AAS FIND 'https://api.eclass-cdp.com/0173-1-02-BAA120-009'
+    SATISFYING 'mindestens 7637,1 mA' LANG 'de'
+    IN tree_attributes
+    WITH (tol := 0, soft_band := 0)
+)
+WHERE node_id LIKE 'CapabilityDescription%'
+  AND tree_id <> 'RFQ-2026-117'
+ORDER BY 1;
+----
+kessler-antriebe.example	10 A	true
+lenvaro.example	8 A	true
+orbitec.example	6 A	false
+
+statement error
+AAS FIND '0173-1#02-BAA120#008' SATISFYING parse_quantity('mindestens 7637,1 mA', 'de') LANG 'de' IN tree_attributes;
+----
+<REGEX>:.*literal.*
+
+# AAS EXPORT: default, CATALOGUE without target, FOR (...), and round-trip re-parse
+query III
+SELECT
+    (SELECT count(*) FROM (AAS EXPORT)),
+    (SELECT count(*) FROM (AAS EXPORT CATALOGUE drive_cat)),
+    (SELECT count(*) FROM (AAS EXPORT FOR ('RFQ-2026-117')));
+----
+5	5	1
+
+query I
+SELECT len(SIMILARITY AAS PARSE aas_json) > 0
+FROM (AAS EXPORT tree_nodes (ATTRS tree_attributes) CATALOGUE drive_cat FOR ('RFQ-2026-117'));
+----
+true
+
+# Closed nordwerk_nd5 enrichment loop: SUGGEST -> REVIEW APPLY -> UPDATE attr_key -> AAS FIND
+statement ok
+CREATE TABLE nw_suggestions AS
+AAS SUGGEST SEMANTIC ID FOR uncoded_names FROM eclass_examples USING LATE INTERACTION WITH (min_similarity := 0.35);
+
+statement ok
+CREATE TABLE nw_review AS
+SELECT wording, top1 AS class_id, 'jr' AS reviewed_by FROM nw_suggestions WHERE fits;
+
+statement ok
+CREATE TABLE nw_keys AS
+SIMILARITY REVIEW APPLY nw_review FRESH;
+
+statement ok
+CREATE TABLE nw_attrs AS
+AAS TREES FROM 'test/data/aas/scenario/enrichment/nordwerk_nd5.aas.json' AS ATTRIBUTES;
+
+statement ok
+UPDATE nw_attrs SET attr_key = k.class_id FROM nw_keys k WHERE nw_attrs.name = k.wording AND nw_attrs.attr_key IS NULL;
+
+query II
+SELECT count(*) FILTER (WHERE attr_key IS NOT NULL), count(*) FILTER (WHERE attr_key IS NULL) FROM nw_attrs;
+----
+8	1
+
+query TT
+SELECT name, value
+FROM (AAS FIND '0173-1#02-BAA120#008' SATISFYING 'at least 5 A' IN nw_attrs)
+ORDER BY name;
+----
+Ausgangsnennstrom	9 A
+Nennstrom	9 A
+
+# AAS EXPORT & AAS COVERAGE RESULT
+query II
+SELECT
+    (SELECT count(*) FROM (
+        AAS EXPORT tree_nodes (ATTRS tree_attributes) CATALOGUE drive_cat FOR ('RFQ-2026-117')
+        EXCEPT
+        SELECT * FROM aas_export(nodes_table := 'tree_nodes', attrs_table := 'tree_attributes', catalogue_table := 'drive_cat', tree_ids := ['RFQ-2026-117'])
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY AAS COVERAGE RESULT FROM rfq_trace PREFIX 'urn:kroeger:results:'
+        EXCEPT
+        SELECT * FROM aas_coverage_result('rfq_trace', id_prefix := 'urn:kroeger:results:')
+    ));
+----
+0	0
+
+# AAS SUGGEST SEMANTIC ID (LATE INTERACTION and CENTROID)
+query II
+SELECT
+    (SELECT count(*) FROM (
+        AAS SUGGEST SEMANTIC ID FOR uncoded_names FROM eclass_examples USING LATE INTERACTION WITH (min_similarity := 0.35)
+        EXCEPT
+        SELECT * FROM suggest_semantic_id('uncoded_names', 'eclass_examples', mode := 'late_interaction', min_similarity := 0.35)
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY AAS SUGGEST SEMANTIC ID FOR uncoded_names FROM eclass_examples USING CENTROID
+        EXCEPT
+        SELECT * FROM suggest_semantic_id('uncoded_names', 'eclass_examples', mode := 'centroid')
+    ));
+----
+0	0
+
+# ============================================================================
+# Tier 7: ERP (SAP & D365), Embeddings, Introspection
+# ============================================================================
+
+# SAP transforms (with STAS selection filtering out BOLT-M8!)
+query I
+SELECT count(*) FROM (
+    SIMILARITY ERP SAP BOM FROM (sap_mast, sap_stko, sap_stpo, STAS sap_stas)
+);
+----
+1
+
+query III
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY ERP SAP BOM FROM (sap_mast, sap_stko, sap_stpo, STAS sap_stas)
+        EXCEPT
+        SELECT * FROM sap_to_bom_items('sap_mast', 'sap_stko', 'sap_stpo', stas_table := 'sap_stas')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY ERP SAP MATERIALS FROM sap_mara DESC sap_makt LANG 'D'
+        EXCEPT
+        SELECT * FROM sap_to_materials_with_desc('sap_mara', 'sap_makt', language := 'D')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY ERP SAP DESCRIPTIONS FROM sap_makt LANG 'E'
+        EXCEPT
+        SELECT * FROM extract_material_descriptions(makt_table := 'sap_makt', language := 'E')
+    ));
+----
+0	0	0
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY ERP SAP MATERIALS FROM sap_mara
+    EXCEPT
+    SELECT * FROM sap_to_materials('sap_mara')
+);
+----
+0
+
+# Dynamics 365 transforms
+query III
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY ERP D365 MATERIALS FROM d365_invent
+        EXCEPT
+        SELECT * FROM dynamics365_to_materials('d365_invent')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY ERP D365 BOM HEADER FROM d365_bom_version TABLE d365_bom_table AS OF '2024-06-30'
+        EXCEPT
+        SELECT * FROM dynamics365_to_bom_header(bom_version := 'd365_bom_version', bom_table := 'd365_bom_table', reference_date := '2024-06-30')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY ERP D365 BOM COMPONENTS FROM d365_bom_lines VERSION d365_bom_version AS OF '2024-06-30'
+        EXCEPT
+        SELECT * FROM dynamics365_to_bom_component(bom_lines := 'd365_bom_lines', bom_version := 'd365_bom_version', reference_date := '2024-06-30')
+    ));
+----
+0	0	0
+
+# Smart lowering #5: EMBED JACCARD AS VECTORS (FLOAT[128]) and AS ROWS
+query T
+SELECT typeof(jaccard_embedding) = 'FLOAT[128]'
+FROM (SIMILARITY EMBED JACCARD FROM sap_bom_edges AS VECTORS)
+LIMIT 1;
+----
+true
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SELECT material_id, jaccard_embedding
+        FROM (SIMILARITY EMBED JACCARD FROM sap_bom_edges AS VECTORS)
+        EXCEPT
+        SELECT material_id, array_agg(minhash_value ORDER BY seed)::FLOAT[128] AS jaccard_embedding
+        FROM compute_jaccard_embeddings(bom_table := 'sap_bom_edges')
+        GROUP BY material_id
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY EMBED JACCARD FROM sap_bom_edges AS ROWS
+        EXCEPT
+        SELECT * FROM compute_jaccard_embeddings(bom_table := 'sap_bom_edges')
+    ));
+----
+0	0
+
+# EMBED TEXTUAL
+query I
+SELECT count(*) FROM (
+    SIMILARITY EMBED TEXTUAL FROM sap_makt LANG 'E' USING 'gemma-local'
+    EXCEPT
+    SELECT * FROM compute_textual_embeddings(makt_table := 'sap_makt', language := 'E', provider := 'gemma-local')
+);
+----
+0
+
+# Realistic ERP E2E using examples/erp_extract/data/ (multi-client SAP, AS OF/USAGE/ALTERNATIVE, multi-company D365, BOMTABLE)
+statement ok
+CREATE TABLE e_mast AS SELECT * FROM read_csv('examples/erp_extract/data/mast.csv', all_varchar := true);
+
+statement ok
+CREATE TABLE e_stko AS SELECT * FROM read_csv('examples/erp_extract/data/stko.csv', all_varchar := true);
+
+statement ok
+CREATE TABLE e_stpo AS SELECT * FROM read_csv('examples/erp_extract/data/stpo.csv', all_varchar := true, types := {'menge': 'DOUBLE'});
+
+statement ok
+CREATE TABLE e_stas AS SELECT * FROM read_csv('examples/erp_extract/data/stas.csv', all_varchar := true);
+
+query IIII
+SELECT
+    (SELECT count(*) FROM (SIMILARITY ERP SAP BOM FROM (e_mast, e_stko, e_stpo, STAS e_stas) AS OF '2025-06-01' USAGE '1' ALTERNATIVE '01')),
+    (SELECT count(DISTINCT client) FROM (SIMILARITY ERP SAP BOM FROM (e_mast, e_stko, e_stpo, STAS e_stas) AS OF '2025-06-01' USAGE '1' ALTERNATIVE '01')),
+    (SELECT count(*) FROM (SIMILARITY ERP SAP BOM FROM (e_mast, e_stko, e_stpo, STAS e_stas) AS OF '2022-06-01' USAGE '1' ALTERNATIVE '01')),
+    (SELECT count(*) FROM (SIMILARITY ERP SAP BOM FROM (e_mast, e_stko, e_stpo, STAS e_stas) AS OF '2025-06-01' USAGE '1' ALTERNATIVE '02'));
+----
+10	2	11	4
+
+statement ok
+CREATE TABLE e_bv AS SELECT * FROM read_csv_auto('examples/erp_extract/data/bomversion.csv');
+
+statement ok
+CREATE TABLE e_b AS SELECT * FROM read_csv_auto('examples/erp_extract/data/bom.csv');
+
+query TT
+SELECT company, source_bom_id
+FROM (SIMILARITY ERP D365 BOM HEADER FROM e_bv AS OF '2023-06-01')
+WHERE parent_material_id = 'PUMP-40'
+ORDER BY company;
+----
+demf	B-40-DE
+usmf	B-40-2019
+
+query TT
+SELECT company, source_bom_id
+FROM (SIMILARITY ERP D365 BOM HEADER FROM e_bv AS OF '2025-06-01')
+WHERE parent_material_id = 'PUMP-40'
+ORDER BY company;
+----
+demf	B-40-DE
+usmf	B-40-2024
+
+# BOMTABLE alias + order-free AS OF before BOMTABLE + D365 -> BOM CONVERT -> SIMILARITY SEARCH chain
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY ERP D365 BOM HEADER FROM d365_bom_version BOMTABLE d365_bom_table AS OF '2024-06-30'
+        EXCEPT
+        SELECT * FROM dynamics365_to_bom_header(bom_version := 'd365_bom_version', bom_table := 'd365_bom_table', reference_date := '2024-06-30')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY ERP D365 BOM HEADER FROM d365_bom_version AS OF '2024-06-30' BOMTABLE d365_bom_table
+        EXCEPT
+        SELECT * FROM dynamics365_to_bom_header(bom_version := 'd365_bom_version', bom_table := 'd365_bom_table', reference_date := '2024-06-30')
+    ));
+----
+0	0
+
+statement ok
+CREATE TABLE e_d365_hdr AS
+SELECT * FROM (SIMILARITY ERP D365 BOM HEADER FROM e_bv AS OF '2025-06-01')
+WHERE company = 'usmf';
+
+statement ok
+CREATE TABLE e_d365_comp AS
+SELECT * FROM (SIMILARITY ERP D365 BOM COMPONENTS FROM e_b VERSION e_bv AS OF '2025-06-01')
+WHERE company = 'usmf';
+
+statement ok
+CREATE TABLE e_d365_items AS
+BOM CONVERT e_d365_hdr, e_d365_comp TO ITEMS;
+
+query T
+SELECT material_id FROM (SIMILARITY SEARCH 'PUMP-40' IN e_d365_items USING JACCARD TOP 1);
+----
+PUMP-50
+
+# EMBED FUSED: populate material_embeddings with NULL textual_embedding so omitted TEXTUAL defaults to 0.0 (not 0 rows!)
+statement ok
+INSERT INTO material_embeddings (material_id, structural_embedding, textual_embedding, transactional_embedding)
+VALUES
+    ('DRV-100', [0.1::FLOAT FOR i IN range(256)]::FLOAT[256], NULL, [0.2::FLOAT FOR i IN range(128)]::FLOAT[128]),
+    ('DRV-101', [0.3::FLOAT FOR i IN range(256)]::FLOAT[256], NULL, [0.4::FLOAT FOR i IN range(128)]::FLOAT[128]);
+
+query III
+SELECT
+    (SELECT count(*) FROM (SIMILARITY EMBED FUSED WEIGHTS (STRUCTURAL 0.6, TRANSACTIONAL 0.4))),
+    (SELECT count(*) FROM (
+        SIMILARITY EMBED FUSED WEIGHTS (STRUCTURAL 0.6, TRANSACTIONAL 0.4)
+        EXCEPT
+        SELECT * FROM compute_fused_embeddings(weights_structural := 0.6, weights_textual := 0.0, weights_transactional := 0.4)
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM compute_fused_embeddings(weights_structural := 0.6, weights_textual := 0.0, weights_transactional := 0.4)
+        EXCEPT
+        SIMILARITY EMBED FUSED WEIGHTS (STRUCTURAL 0.6, TRANSACTIONAL 0.4)
+    ));
+----
+2	0	0
+
+# EMBED TRANSACTIONAL / TS FEATURES / STATISTICS dispatch to underlying functions
+# (anofox_forecast is an optional external dependency not loaded in unit tests)
+statement error
+SIMILARITY EMBED TRANSACTIONAL FROM sample_movements WITH (time_window_days := 180);
+----
+<REGEX>:.*anofox_f(orecast|cst).*
+
+statement error
+SIMILARITY EMBED TS FEATURES FROM sample_movements WITH (time_window_days := 180, min_observations := 2);
+----
+<REGEX>:.*anofox_f(orecast|cst).*
+
+statement error
+SIMILARITY EMBED STATISTICS FROM sample_movements WITH (time_window_days := 180, min_observations := 2);
+----
+<REGEX>:.*anofox_f(orecast|cst).*
+
+statement error
+SIMILARITY EMBED STATISTICS FROM sample_movements DOMAIN ONLY WITH (time_window_days := 180, min_observations := 2);
+----
+<REGEX>:.*anofox_f(orecast|cst).*
+
+# SHOW SIMILARITY UNITS / STATISTICS / STATUS
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SELECT * FROM (SHOW SIMILARITY UNITS)
+        EXCEPT
+        SELECT * FROM quantity_units()
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM (SHOW SIMILARITY STATISTICS)
+        EXCEPT
+        SELECT * FROM check_statistics_freshness()
+    ));
+----
+0	0
+
+query I
+SELECT count(*) = 1 FROM (SHOW SIMILARITY STATUS);
+----
+true
+
+# ============================================================================
+# EXPLAIN plan sanity check
+# ============================================================================
+
+statement ok
+EXPLAIN
+AAS FIND '0173-1#02-BAA120#008'
+SATISFYING 'mindestens 7637,1 mA' LANG 'de'
+IN tree_attributes
+WITH (tol := 0, soft_band := 0);
+
+# ============================================================================
+# Read-only database check (grammar registers BEFORE if (!read_only))
+# ============================================================================
+
+load {TEST_DIR}/similarity_peg_aas_erp.db readonly
+
+statement ok
+LOAD anofox_similarity
+
+statement ok
+SET active_grammar_extensions = ['similarity'];
+
+statement error
+CREATE TABLE fail_readonly (x INT);
+----
+read-only
+
+query R
+SELECT SIMILARITY SCORE ['A', 'B'] AGAINST ['B', 'C'] USING JACCARD;
+----
+0.3333333333333333
+
+query I
+SELECT count(*) = (SELECT count(*) FROM quantity_units()) FROM (SHOW SIMILARITY UNITS);
+----
+true
+
+query I
+SELECT count(*) FROM (
+    AAS FIND '0173-1#02-BAA120#008'
+    SATISFYING 'mindestens 7637,1 mA' LANG 'de'
+    IN similarity_peg_aas_erp.main.tree_attributes
+    WITH (tol := 0, soft_band := 0)
+);
+----
+6
+
+query I
+SELECT count(*) = 1 FROM (SHOW SIMILARITY STATUS);
+----
+true

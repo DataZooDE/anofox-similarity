@@ -10,13 +10,13 @@ description: >
   converting a flat parent/child/quantity export into the universal schema (materials, bom_header,
   bom_component),
   building or fusing material embeddings, or checking the anofox-forecast dependency.
-version: 2026.11.25
+version: 2026.12.21
 user-invocable: false
 ---
 
 # Anofox Similarity — ERP Transforms & Embeddings Cheat Sheet
 
-**Extension:** `anofox_similarity` v2026.11.25 | **DuckDB:** v2.0 / v1.5.6 | **Reference:** [`docs/api/04-embeddings.md`](https://github.com/DataZooDE/anofox-similarity/blob/main/docs/api/04-embeddings.md), [`docs/api/05-erp-transformations.md`](https://github.com/DataZooDE/anofox-similarity/blob/main/docs/api/05-erp-transformations.md), [`docs/api/06-infrastructure.md`](https://github.com/DataZooDE/anofox-similarity/blob/main/docs/api/06-infrastructure.md)
+**Extension:** `anofox_similarity` v2026.12.21 | **DuckDB:** v2.0 / v1.5.6 | **Reference:** [`docs/api/04-embeddings.md`](https://github.com/DataZooDE/anofox-similarity/blob/main/docs/api/04-embeddings.md), [`docs/api/05-erp-transformations.md`](https://github.com/DataZooDE/anofox-similarity/blob/main/docs/api/05-erp-transformations.md), [`docs/api/06-infrastructure.md`](https://github.com/DataZooDE/anofox-similarity/blob/main/docs/api/06-infrastructure.md)
 
 Gets ERP data into the flat `bom_items` edge list (`parent_id`, `child_id`, optional `quantity`) that
 every similarity search reads, and builds per-material vectors in `material_embeddings`. The searches (`find_similar_materials_jaccard`, WL kernel, predecessors) are in
@@ -437,8 +437,9 @@ SELECT * FROM compute_transactional_embeddings();
 -- Binder Error: compute_transactional_embeddings needs the anofox_forecast extension, which is not
 --   loaded. Install and load it: INSTALL anofox_forecast FROM community; LOAD anofox_forecast;
 SELECT * FROM extract_ts_features();  -- with goods_movements present; also recompute_embedding_statistics(),
-                                                     -- compute_domain_specific_statistics()
--- Catalog Error: ... anofox_fcst_ts_features_agg does not exist!
+                                      -- compute_domain_specific_statistics()
+-- Binder Error: extract_ts_features needs the anofox_forecast extension, which is not
+--   loaded. Install and load it: INSTALL anofox_forecast FROM community; LOAD anofox_forecast;
 ```
 
 In a script, gate on the check (e.g. `SELECT error('load anofox_forecast first') WHERE NOT check_anofox_forecast_available();` under `-bail`).

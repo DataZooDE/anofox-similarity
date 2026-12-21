@@ -95,3 +95,5 @@ block counts once and the configurations are siblings: coverage 0.2.
   own alternative, e.g. to see what a mix would give.
 - The writer (`trees_to_aas`, `aas_export`) writes the markers back, so a tree round-trips:
   `aas_to_trees(trees_to_aas(aas_to_trees(content)))` gives the same variant groups and counts.
+
+> **Deep dive →** [AAS mapping](../concepts/aas-mapping.md) · [Coverage semantics](../concepts/coverage-semantics.md)

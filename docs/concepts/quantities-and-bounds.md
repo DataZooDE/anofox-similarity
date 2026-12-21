@@ -1,10 +1,9 @@
 # Quantities and Bounds
 
-> How a specification value becomes a number with a unit and a direction, and how an offered value
-> is scored against it. For the calls, see [guide 05](../guides/05-quantities-and-specs.md) and
-> [api/11](../api/11-quantities.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 05](../guides/05-quantities-and-specs.md), [guide 14](../guides/14-sql-dialect.md), [api/11](../api/11-quantities.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+How a specification value becomes a number with a unit and a direction, and how an offered value
+is scored against it.
 
 ## Numbers Need Rules
 

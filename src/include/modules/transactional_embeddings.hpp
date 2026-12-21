@@ -17,6 +17,10 @@ namespace anofox {
 // error messages to the user.
 //------------------------------------------------------------------------------
 
+// Raises an actionable BinderException if anofox_forecast (with anofox_fcst_ts_features_agg)
+// is not loaded, naming the calling function.
+void EnsureAnofoxForecastLoaded(ClientContext &context, const string &fn_name);
+
 // Registers check_anofox_forecast_available() SQL macro
 // Returns: BOOLEAN - true if anofox_fcst_ts_features function is available
 // Purpose: Allows graceful fallback when anofox-forecast extension not loaded

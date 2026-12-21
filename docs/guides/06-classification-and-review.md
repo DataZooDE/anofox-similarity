@@ -252,3 +252,5 @@ Classifier labels are soft, so coverage stays below 1 without gaps. They are not
 - [Coverage matching](04-coverage-matching.md): class resolution and assignment
 - API: [Classification and review](../api/14-classification-and-review.md), [Embeddings](../api/04-embeddings.md)
 - [Examples](../../examples/classification_review)
+
+> **Deep dive →** [Classification and calibration](../concepts/classification-and-calibration.md) · [Embeddings and fusion](../concepts/embeddings-and-fusion.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#5-tiers-46-at-a-glance)

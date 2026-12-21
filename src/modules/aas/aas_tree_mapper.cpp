@@ -307,6 +307,8 @@ private:
 	}
 
 	void StartTree(const std::string &id, const std::string &label) {
+		submodel_id.clear();
+		in_template = false;
 		tree_id = id;
 		root_id = id;
 		node_ids.clear();
@@ -487,6 +489,8 @@ private:
 		submodel_id = sm.id;
 		auto index = Add(std::move(node));
 		MapChildren(sm.elements, index, path, false, "");
+		submodel_id.clear();
+		in_template = false;
 	}
 
 	//------------------------------------------------------------------------------
@@ -575,6 +579,8 @@ private:
 				out.nodes[i].node_kind = "container";
 			}
 		}
+		submodel_id.clear();
+		in_template = false;
 	}
 
 	//------------------------------------------------------------------------------
@@ -659,6 +665,8 @@ private:
 				ApplyConstraint(c, q, out.nodes[ref.node].attrs[ref.attr]);
 			}
 		}
+		submodel_id.clear();
+		in_template = false;
 	}
 
 	//! A BasicConstraint on one attribute. Its value is the limit when it is in the attribute's

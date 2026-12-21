@@ -1,6 +1,8 @@
 # Predecessors and Cold Start
 
-> Use consumption history to find the material a new one replaces, and analogs to forecast it.
+> **Track 1 — Onboarding & Usage** · [Docs Hub](../README.md) · [Guides](README.md) · [Track 2: Predecessors](../concepts/predecessors-and-cold-start.md) · [API Reference](../API_REFERENCE.md)
+
+Use consumption history to find the material a new one replaces, and analogs to forecast it.
 
 > **Data.** The examples read files from the repository ([`test/data/synthetic`](https://github.com/DataZooDE/anofox-similarity/tree/main/test/data/synthetic)). Run them from the root of a
 > clone (`git clone https://github.com/DataZooDE/anofox-similarity`), or download those folders and
@@ -46,7 +48,8 @@ WHERE bwart IN ('201', '202', '261', '262', '601', '602');      -- cost centre, 
 ```
 
 The posting date is in MKPF (`BUDAT`); MSEG carries a copy as `BUDAT_MKPF`. On S/4HANA read the
-same columns from `MATDOC`. Add the movement types your plants use for consumption.
+same columns from `MATDOC`. Add the movement types your plants use for consumption (details in
+[ERP BOM models](../concepts/erp-bom-models.md#consumption-from-mseg)).
 
 Quantities are summed per week. Returns with a negative quantity net against the issues of the
 same week. Weeks without any movement are skipped, not counted as zero.
@@ -288,3 +291,5 @@ SELECT count(*) AS n FROM cold_start_analogs('FAMILY-00-NEXT', 3, min_history_mo
 - [Evaluation and tuning](07-evaluation-and-tuning.md): measure results against known pairs
 - API: [Material search](../api/02-material-search.md)
 - [Examples](../../examples/predecessors_cold_start)
+
+> **Deep dive →** [Predecessors and cold start](../concepts/predecessors-and-cold-start.md) · [ERP BOM models](../concepts/erp-bom-models.md#consumption-from-mseg) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#2-tier-2--material-search-lifecycle-bom--native-join--nearest-by)

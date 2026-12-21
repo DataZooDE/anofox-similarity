@@ -54,11 +54,11 @@ void AddPrefixed(vector<UnitDef> &out, const string &base, const string &dimensi
 void AttachRec20Codes(vector<UnitDef> &units) {
 	static const std::pair<const char *, const char *> CODES[] = {
 	    {"m", "MTR"},    {"km", "KMT"},   {"cm", "CMT"},   {"mm", "MMT"},   {"kg", "KGM"},   {"g", "GRM"},
-	    {"mg", "MGM"},   {"t", "TNE"},    {"s", "SEC"},    {"min", "MIN"},  {"h", "HUR"},    {"d", "DAY"},
+	    {"mg", "MGM"},   {"t", "TNE"},    {"lb", "LBR"},   {"s", "SEC"},    {"min", "MIN"},  {"h", "HUR"},    {"d", "DAY"},
 	    {"year", "ANN"}, {"A", "AMP"},    {"mA", "4K"},    {"V", "VLT"},    {"kV", "KVT"},   {"W", "WTT"},
 	    {"kW", "KWT"},   {"MW", "MAW"},   {"Ω", "OHM"},    {"Hz", "HTZ"},   {"kHz", "KHZ"},  {"MHz", "MHZ"},
 	    {"J", "JOU"},    {"kJ", "KJO"},   {"Wh", "WHR"},   {"kWh", "KWH"},  {"N", "NEW"},    {"N*m", "NU"},
-	    {"Pa", "PAL"},   {"kPa", "KPA"},  {"MPa", "MPA"},  {"bar", "BAR"},  {"mbar", "MBR"}, {"m/s", "MTS"},
+	    {"Pa", "PAL"},   {"kPa", "KPA"},  {"MPa", "MPA"},  {"bar", "BAR"},  {"mbar", "MBR"}, {"psi", "PS"},   {"m/s", "MTS"},
 	    {"km/h", "KMH"}, {"m2", "MTK"},   {"cm2", "CMK"},  {"mm2", "MMK"},  {"m3", "MTQ"},   {"l", "LTR"},
 	    {"ml", "MLT"},   {"m3/h", "MQH"}, {"K", "KEL"},    {"°C", "CEL"},   {"°F", "FAH"},   {"%", "P1"}};
 	for (auto &code : CODES) {
@@ -86,6 +86,7 @@ vector<UnitDef> SeedUnits() {
 	u.push_back({"g", {"G"}, "mass", 1e-3, 0});
 	u.push_back({"mg", {}, "mass", 1e-6, 0});
 	u.push_back({"t", {}, "mass", 1e3, 0});
+	u.push_back({"lb", {"lbs"}, "mass", 0.45359237, 0});
 	// time
 	u.push_back({"s", {"sec", "second", "seconds", "Sek", "Sekunde", "Sekunden"}, "time", 1.0, 0});
 	u.push_back({"ms", {}, "time", 1e-3, 0});
@@ -115,6 +116,7 @@ vector<UnitDef> SeedUnits() {
 	AddPrefixed(u, "Pa", "pressure", {{"k", 1e3}, {"M", 1e6}});
 	u.push_back({"bar", {}, "pressure", 1e5, 0});
 	u.push_back({"mbar", {}, "pressure", 1e2, 0});
+	u.push_back({"psi", {"PSI"}, "pressure", 6894.757293168, 0});
 	u.push_back({"m/s", {}, "speed", 1.0, 0});
 	u.push_back({"mm/s", {}, "speed", 1e-3, 0});
 	u.push_back({"cm/s", {}, "speed", 1e-2, 0});
@@ -211,8 +213,24 @@ const double AFFINE_BAND = 2.5; // K
 void UnitTable::Add(UnitDef unit) {
 	for (auto &u : units) {
 		if (u.symbol == unit.symbol) {
-			if (unit.ids.empty()) {
-				unit.ids = u.ids; // an override without ids keeps the codes (quantity_units() copied back)
+			if (unit.dimension == u.dimension) {
+				auto merge_unique = [](const vector<string> &existing, const vector<string> &incoming) {
+					vector<string> merged;
+					for (const auto &v : existing) {
+						if (std::find(merged.begin(), merged.end(), v) == merged.end()) {
+							merged.push_back(v);
+						}
+					}
+					for (const auto &v : incoming) {
+						if (std::find(merged.begin(), merged.end(), v) == merged.end()) {
+							merged.push_back(v);
+						}
+					}
+					return merged;
+				};
+				// same-dimension override keeps built-in aliases and codes (e.g. UN/ECE Rec-20)
+				unit.aliases = merge_unique(u.aliases, unit.aliases);
+				unit.ids = merge_unique(u.ids, unit.ids);
 			}
 			u = std::move(unit); // a user unit overrides the seed
 			return;
@@ -1116,8 +1134,13 @@ ValueScore ValueSatisfies(const ValueSide &req, const ValueSide &prov, const Val
 	r.has_distance = true;
 
 	if (AffineDimension(req.dimension)) {
-		auto soft = [](double d) {
-			return d <= AFFINE_TOL ? 1.0 : MaxValue(0.0, 1.0 - (d - AFFINE_TOL) / AFFINE_BAND);
+		const bool hard_limit = (options.tol == 0.0 && options.soft_band == 0.0);
+		const double affine_tol = hard_limit ? 0.0 : AFFINE_TOL;
+		const double affine_band = hard_limit ? 0.0 : AFFINE_BAND;
+		auto soft = [affine_tol, affine_band](double d) {
+			return d <= affine_tol + 1e-12
+			           ? 1.0
+			           : (affine_band <= 0.0 ? 0.0 : MaxValue(0.0, 1.0 - (d - affine_tol) / affine_band));
 		};
 		if (bound == "at_least") {
 			r.distance = MaxValue(0.0, r_lo - p_hi);
@@ -1132,11 +1155,17 @@ ValueScore ValueSatisfies(const ValueSide &req, const ValueSide &prov, const Val
 			r.distance = MinValue(std::fabs(r_lo - p_lo), std::fabs(r_lo - p_hi));
 			r.score = soft(r.distance);
 		} else {
-			double a = bound.empty() ? r_lo - AFFINE_TOL : r_lo, b = bound.empty() ? r_hi + AFFINE_TOL : r_hi;
+			double a = bound.empty() ? r_lo - affine_tol : r_lo, b = bound.empty() ? r_hi + affine_tol : r_hi;
 			double width = b - a;
-			double inter = MaxValue(0.0, MinValue(b, p_hi + AFFINE_TOL) - MaxValue(a, p_lo - AFFINE_TOL));
-			r.score = width <= 0 ? 1.0 : inter / width;
-			r.distance = 1.0 - r.score;
+			double inter = MaxValue(0.0, MinValue(b, p_hi + affine_tol) - MaxValue(a, p_lo - affine_tol));
+			if (width <= 0) {
+				r.score = (p_lo - affine_tol <= r_hi + 1e-12 && p_hi + affine_tol >= r_lo - 1e-12) ? 1.0 : 0.0;
+				r.distance = 1.0 - r.score;
+			} else {
+				double overlap = inter / width;
+				r.distance = 1.0 - overlap;
+				r.score = (hard_limit && overlap < 1.0 - 1e-9) ? 0.0 : (hard_limit ? 1.0 : overlap);
+			}
 		}
 		r.rule = bound.empty() ? "point" : bound;
 		return r;

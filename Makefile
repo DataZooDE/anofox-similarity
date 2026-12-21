@@ -8,15 +8,26 @@ EXT_CONFIG=${PROJ_DIR}extension_config.cmake
 include extension-ci-tools/makefiles/duckdb_extension.Makefile
 
 # Override test targets to disable telemetry during test runs
-# This prevents local tests and CI/CD from polluting PostHog telemetry data
+# This prevents local tests and CI/CD from polluting PostHog telemetry data.
+# On DuckDB 1.5.6 (no grammar_extension.hpp), exclude [peg_dialect] tests.
+HAS_PEG_GRAMMAR := $(shell test -f duckdb/src/include/duckdb/parser/grammar_extension.hpp && echo 1 || echo 0)
+ifeq ($(HAS_PEG_GRAMMAR),1)
+UNITTEST_FILTER := "test/*"
+else
+UNITTEST_FILTER := "test/*" "~[peg_dialect]"
+endif
+
 test_release_internal:
-	DATAZOO_DISABLE_TELEMETRY=1 ./build/release/test/unittest "test/*"
+	DATAZOO_DISABLE_TELEMETRY=1 ./build/release/test/unittest $(UNITTEST_FILTER)
 
 test_debug_internal:
-	DATAZOO_DISABLE_TELEMETRY=1 ./build/debug/test/unittest "test/*"
+	DATAZOO_DISABLE_TELEMETRY=1 ./build/debug/test/unittest $(UNITTEST_FILTER)
 
 test_reldebug_internal:
-	DATAZOO_DISABLE_TELEMETRY=1 ./build/reldebug/test/unittest "test/*"
+	DATAZOO_DISABLE_TELEMETRY=1 ./build/reldebug/test/unittest $(UNITTEST_FILTER)
+
+# Preserve DATAZOO_DISABLE_TELEMETRY=1 on DuckDB v2.0 extension-ci-tools targets
+test_release test_debug test_reldebug: export DATAZOO_DISABLE_TELEMETRY := 1
 # Report how much of the extension's catalog surface documents itself, as an
 # agent querying duckdb_functions() would see it. Report-only: always exits 0.
 #

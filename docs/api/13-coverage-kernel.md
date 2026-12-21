@@ -45,7 +45,7 @@ worked example: [coverage semantics](../concepts/coverage-semantics.md#the-kerne
 | `partition_gate`, `count_gate` | 0.3, 0.5 | minimum label agreement for a block / for counting instances |
 | `stage1_weight`, `tie_break` | 0.05, 0.01 | stage-1 score in the rank; Jaccard tie-break in stage 1 |
 | `recall_mode` (`mode` in `coverage_recall`) | `'auto'` | `'containment'`, `'jaccard'`, `'auto'` |
-| `default_bounds`, `templates_table` | NULL, `'catalogue_attributes'` | `'catalogue'`: an unqualified requirement takes the bound of its template with the same class and dimension (none when ambiguous). A template with `bound_policy` `'override'` replaces a stated `at_least`/`at_most` on one value as well (`bound_source` `template_override`); ranges, `±` values and categories keep theirs. `'fill'` or NULL only fills; disagreeing rows fill |
+| `default_bounds`, `templates_table` | NULL, `'catalogue_attributes'` | `'catalogue'`: an unqualified requirement takes the bound (`templates_table.bound`: `'at_least'`, `'at_most'`, `'equals'`, `'within'`) of its template with the same `class_id` and `dimension` (none when ambiguous). A template with `bound_policy` `'override'` replaces a stated `at_least`/`at_most` on one value as well (`bound_source` `template_override`); ranges, `±` values and categories keep theirs. `'fill'` or NULL only fills; disagreeing rows fill |
 | `rules_table` | NULL | compatibility rules for categorical attributes (no rule: equal → 1) |
 | `name_vectors`, `name_floor` | NULL, 0.85 | `(name, vec)`: attribute-name similarity is the cosine calibrated by the floor; without vectors, token overlap. Equal `attr_key`s override both (see below) |
 | `alternatives` | `'joint'` | `'joint'`: one alternative per candidate OR group for the whole request; `'per_requirement'`: each requirement picks its own |
@@ -56,6 +56,8 @@ worked example: [coverage semantics](../concepts/coverage-semantics.md#the-kerne
 value below 1. It does not depend on how soft the labels are. A required attribute that the
 matched item lacks gives a row with `gate = true`. `distance` is relative for the limit rules,
 a share for within and point (also for temperature), and in K for the temperature limit rules.
+Temperature uses a fixed `1 K` tolerance and `2.5 K` soft band unless hard limits
+(`tol := 0, soft_band := 0`) are specified.
 
 **Dictionary keys (`attr_key`).** An optional `attr_key` column on the attributes tables
 holds a dictionary identifier, such as an AAS semanticId (ECLASS or IEC CDD IRDI, or ECLASS IRI).

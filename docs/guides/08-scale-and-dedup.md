@@ -224,3 +224,5 @@ no extra extension.
 - [Evaluation and tuning](07-evaluation-and-tuning.md): measure recall against the exact search
 - API: [LSH and clustering](../api/16-lsh-and-clustering.md), [Infrastructure](../api/06-infrastructure.md)
 - [Examples](../../examples/dedup_and_lsh)
+
+> **Deep dive →** [Evaluation and scale](../concepts/evaluation-and-scale.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#5-tiers-46-at-a-glance)

@@ -1,0 +1,757 @@
+# name: test/sql/peg_dialect/similarity_material_bom.test
+# description: Tier 1 inline expressions (all 32 scalars/macros), Tier 2 material search,
+#              predecessors, cold-start analogs, BOM traversal/conversion (both full
+#              SIMILARITY BOM ... and short BOM ... aliases), SQL audit mode, and an
+#              end-to-end pump/motor ramp-up/phase-out manufacturing scenario.
+# group: [peg_dialect]
+
+require anofox_similarity
+
+statement ok
+SET active_grammar_extensions = ['similarity'];
+
+# ============================================================================
+# Setup: Realistic pump/motor manufacturing BOM, movements, units & AAS fixtures
+# ============================================================================
+
+statement ok
+CREATE TABLE bom_items AS
+SELECT parent_id, child_id, quantity FROM read_csv_auto('test/data/synthetic/bom_items.csv.gz');
+
+statement ok
+CREATE TABLE goods_movements AS
+SELECT * FROM read_csv_auto('test/data/synthetic/goods_movements.csv.gz');
+
+# Add a dedicated multi-level pump/motor ramp-up / phase-out family for E2E checks
+statement ok
+CREATE TABLE pump_bom AS SELECT * FROM (VALUES
+    ('PUMP-GEN1', 'MOTOR-STD-15KW', 1.0),
+    ('PUMP-GEN1', 'IMPELLER-200',   1.0),
+    ('PUMP-GEN1', 'SEAL-KIT-V1',    1.0),
+    ('PUMP-GEN1', 'HOUSING-CAST',   1.0),
+    ('PUMP-GEN1', 'BOLT-M10',       8.0),
+    ('PUMP-GEN2', 'MOTOR-STD-15KW', 1.0),
+    ('PUMP-GEN2', 'IMPELLER-200',   1.0),
+    ('PUMP-GEN2', 'SEAL-KIT-V2',    1.0),
+    ('PUMP-GEN2', 'HOUSING-CAST',   1.0),
+    ('PUMP-GEN2', 'BOLT-M10',       8.0),
+    ('PUMP-GEN2', 'SENSOR-TEMP',    1.0),
+    ('PUMP-NEW',  'MOTOR-STD-15KW', 1.0),
+    ('PUMP-NEW',  'IMPELLER-200',   1.0),
+    ('PUMP-NEW',  'SEAL-KIT-V2',    1.0),
+    ('PUMP-NEW',  'HOUSING-CAST',   1.0),
+    ('PUMP-NEW',  'BOLT-M10',       8.0),
+    ('PUMP-NEW',  'SENSOR-TEMP',    1.0),
+    ('PUMP-NEW',  'SENSOR-VIB',     1.0),
+    ('MOTOR-STD-15KW', 'ROTOR-15KW',  1.0),
+    ('MOTOR-STD-15KW', 'STATOR-15KW', 1.0),
+    ('MOTOR-STD-15KW', 'BEARING-6205', 2.0),
+    ('PUMP-ALT',  'MOTOR-HV-22KW',  1.0),
+    ('PUMP-ALT',  'HOUSING-STEEL',  1.0),
+    ('PUMP-ALT',  'BOLT-M12',       8.0)
+) t(parent_id, child_id, quantity);
+
+statement ok
+CREATE TABLE new_pumps AS SELECT * FROM (VALUES ('PUMP-NEW'), ('PUMP-GEN2')) t(material_id);
+
+# Hand-built ramp-down (PUMP-GEN1) / ramp-up (PUMP-GEN2) over 32 weeks
+statement ok
+CREATE TABLE pump_movements AS
+SELECT 'PUMP-GEN1' AS material_id,
+       DATE '2025-01-06' + (w * 7)::INT AS movement_date,
+       (120.0 - w * 3.5)::DOUBLE AS quantity,
+       '261' AS movement_type
+FROM range(32) t(w)
+UNION ALL
+SELECT 'PUMP-GEN2' AS material_id,
+       DATE '2025-03-03' + (w * 7)::INT AS movement_date,
+       (10.0 + w * 4.0)::DOUBLE AS quantity,
+       '261' AS movement_type
+FROM range(32) t(w);
+
+statement ok
+CREATE TABLE eclass_units (symbol VARCHAR, unit_id VARCHAR);
+
+statement ok
+INSERT INTO eclass_units VALUES ('mA', '0173-1#05-AAA236#003'), ('A', '0173-1#05-AAA480#003');
+
+statement ok
+CREATE TABLE compat_rules AS
+SELECT * FROM read_csv_auto('test/data/coverage/compatibility_rules.csv.gz');
+
+# Default rules_table for compat_score() when USING is omitted
+statement ok
+CREATE TABLE compatibility_rules (dimension VARCHAR, required VARCHAR, provided VARCHAR, score DOUBLE);
+
+# Universal BOM schema tables produced by BOM CONVERT (tested below)
+statement ok
+CREATE TABLE bom_header AS SELECT * FROM items_to_bom_header('pump_bom', 'PLANT_DE');
+
+statement ok
+CREATE TABLE bom_component AS SELECT * FROM items_to_bom_component('pump_bom');
+
+# ============================================================================
+# Tier 1: Inline Expressions (all 32 scalar functions/macros)
+# ============================================================================
+
+# --- SIMILARITY SCORE across all 12 metrics ---
+
+query RRRR
+SELECT
+    round(SIMILARITY SCORE ['A', 'B', 'C'] AGAINST ['B', 'C', 'D'] USING JACCARD, 4),
+    round(SIMILARITY SCORE ['A', 'B'] AGAINST ['A', 'B', 'C', 'D'] USING CONTAINMENT, 4),
+    round(SIMILARITY SCORE ['A', 'B', 'C'] AGAINST ['B', 'C', 'D'] USING TVERSKY, 4),
+    round(SIMILARITY SCORE ['A', 'B'] AGAINST ['A', 'B', 'C', 'D'] USING TVERSKY (ALPHA 1.0, BETA 0.25), 4);
+----
+0.5	1.0	0.5	0.8
+
+query RRRR
+SELECT
+    round(SIMILARITY SCORE MAP {'heating': 2, 'massage': 4} AGAINST MAP {'heating': 4, 'ventilation': 2} USING WEIGHTED JACCARD, 4),
+    round(SIMILARITY SCORE MAP {'massage': 4} AGAINST MAP {'massage': 2} USING WEIGHTED CONTAINMENT, 4),
+    round(SIMILARITY SCORE MAP {'a': 3, 'b': 1} AGAINST MAP {'a': 2, 'c': 2} USING WEIGHTED TVERSKY, 4),
+    round(SIMILARITY SCORE MAP {'a': 3, 'b': 1} AGAINST MAP {'a': 2, 'c': 2} USING WEIGHTED TVERSKY (ALPHA 0.5, BETA 0.5), 4);
+----
+0.2	0.5	0.3333	0.5
+
+# WL KERNEL (default depth, explicit depth, explicit IN bom_table)
+query TT
+SELECT
+    abs(SIMILARITY SCORE 'PUMP-GEN1' AGAINST 'PUMP-GEN2' USING WL KERNEL (DEPTH 3, IN pump_bom)
+        - wl_kernel_similarity('PUMP-GEN1', 'PUMP-GEN2', 3, 'pump_bom')) < 1e-12,
+    abs(SIMILARITY SCORE 'IDENT-PROD-A' AGAINST 'IDENT-PROD-B' USING WL KERNEL (DEPTH 5)
+        - wl_kernel_similarity('IDENT-PROD-A', 'IDENT-PROD-B', 5, 'bom_items')) < 1e-12;
+----
+true	true
+
+query T
+SELECT abs(SIMILARITY SCORE 'IDENT-PROD-A' AGAINST 'IDENT-PROD-B' USING WL KERNEL
+           - wl_kernel_similarity('IDENT-PROD-A', 'IDENT-PROD-B')) < 1e-12;
+----
+true
+
+# MAXSIM, BHATTACHARYYA, CALIBRATED COSINE, MINHASH
+query RRRR
+SELECT
+    round(SIMILARITY SCORE [[1.0, 0.0], [0.0, 1.0]] AGAINST [[1.0, 0.0], [0.6, 0.8]] USING MAXSIM, 4),
+    round(SIMILARITY SCORE MAP {'heating': 0.6, 'ventilation': 0.4} AGAINST MAP {'heating': 0.5, 'ventilation': 0.5} USING BHATTACHARYYA, 4),
+    round(SIMILARITY SCORE [1.0, 0.0] AGAINST [0.8, 0.6] USING CALIBRATED COSINE (FLOOR 0.5), 4),
+    round(SIMILARITY SCORE [0.1, 0.2, 0.3]::FLOAT[3] AGAINST [0.1, 0.5, 0.3]::FLOAT[3] USING MINHASH, 4);
+----
+0.9	0.9949	0.6	0.6667
+
+# COVERAGE KERNEL inline scalar
+query RR
+SELECT
+    round((SIMILARITY SCORE
+        [{'node_id': 'q1', 'node_kind': 'item', 'class_id': 'pump'}]
+        AGAINST
+        [{'node_id': 'c1', 'node_kind': 'item', 'class_id': 'pump'}]
+        USING COVERAGE KERNEL WITH (labels := 'hard')).coverage, 4),
+    round((SIMILARITY SCORE
+        [{'node_id': 'q1', 'node_kind': 'item', 'class_id': 'pump'}]
+        AGAINST
+        [{'node_id': 'c1', 'node_kind': 'item', 'class_id': 'pump'}]
+        USING COVERAGE KERNEL).coverage, 4);
+----
+1.0	1.0
+
+# --- QUANTITY, NORMALIZE (with UNITS tbl auto-wrapping), SATISFIES (string-literal auto-parse), COMPAT ---
+
+query TRR
+SELECT
+    (SIMILARITY QUANTITY 'mindestens 24 cm' LANG 'de').bound,
+    round((SIMILARITY QUANTITY 'mindestens 24 cm' LANG 'de').lo, 4),
+    round((SIMILARITY QUANTITY '2.500 mA' LANG 'de' UNITS eclass_units).lo, 4);
+----
+at_least	0.24	2.5
+
+query TRT
+SELECT
+    round((SIMILARITY NORMALIZE 7637.1 UNIT '0173-1#05-AAA236#004' UNITS eclass_units).value, 4),
+    (SIMILARITY NORMALIZE 7637.1 UNIT '0173-1#05-AAA236#004' UNITS eclass_units).unit,
+    (SIMILARITY NORMALIZE 2500 UNIT 'mA').dimension;
+----
+7.6371	A	current
+
+# Smart lowering #4: string literals in SIMILARITY SATISFIES auto-wrap in parse_quantity(...)
+query RRT
+SELECT
+    (SIMILARITY SATISFIES '35 dB(A)' FOR 'max. 38 dB(A)').score,
+    (SIMILARITY SATISFIES '23 cm' FOR 'at least 24 cm' WITH (scale := 'linear', tol := 0.05, soft_band := 0.1)).score,
+    (SIMILARITY SATISFIES '26 cm' FOR '24 cm' WITH (scale := NULL, tol := 0.02, soft_band := 0.05, default_bound := 'at_least')).rule;
+----
+1.0	1.0	at_least
+
+# German thousands separator via LANG 'de' + custom UNITS on SIMILARITY SATISFIES
+query RR
+SELECT
+    (SIMILARITY SATISFIES '2.500 mA' FOR 'mindestens 2 A' LANG 'de').score,
+    (SIMILARITY SATISFIES '7637.1 mA' FOR 'at least 7.6 A' UNITS eclass_units).score;
+----
+1.0	1.0
+
+# Reject LANG / UNITS on non-literal operand and duplicate WITH keys in SIMILARITY SATISFIES
+statement error
+SELECT SIMILARITY SATISFIES parse_quantity('2.500 mA', 'de') FOR parse_quantity('mindestens 2 A', 'de') LANG 'de';
+----
+<REGEX>:.*literal.*
+
+statement error
+SELECT SIMILARITY SATISFIES '35 dB(A)' FOR 'max. 38 dB(A)' WITH (tol := 0.0, tol := 0.1);
+----
+<REGEX>:.*(duplicate|Duplicate).*
+
+# Verify explicit struct inputs still work in SIMILARITY SATISFIES
+query R
+SELECT (SIMILARITY SATISFIES parse_quantity('0.25 m') FOR parse_quantity('mindestens 24 cm', 'de')).score;
+----
+1.0
+
+# COMPAT with and without rules table
+query RR
+SELECT
+    SIMILARITY COMPAT 'IP65' FOR 'IP54' IN 'protection_class' USING compat_rules,
+    SIMILARITY COMPAT 'IP65' FOR 'IP54' IN 'protection_class';
+----
+1.0	0.0
+
+# --- MINHASH, LSH BANDS, TREE MULTISET, TREE FROM JSON, COMPONENTS ---
+
+query TTI
+SELECT
+    SIMILARITY MINHASH MAP {'a': 1.0, 'b': 2.0} (HASHES 64, SEED 7)
+        = weighted_minhash(MAP {'a': 1.0, 'b': 2.0}, 64, 7),
+    SIMILARITY MINHASH MAP {'a': 1.0, 'b': 2.0} (HASHES 64)
+        = weighted_minhash(MAP {'a': 1.0, 'b': 2.0}, 64),
+    len(SIMILARITY LSH BANDS (SIMILARITY MINHASH MAP {'a': 1.0} (HASHES 64)) (BANDS 16));
+----
+true	true	16
+
+query TT
+SELECT
+    SIMILARITY TREE MULTISET [{'node_id': 'X', 'node_kind': 'item', 'class_id': 'seat_track', 'count': 2.0}]
+        = tree_multiset([{'node_id': 'X', 'node_kind': 'item', 'class_id': 'seat_track', 'count': 2.0}]),
+    len(SIMILARITY TREE FROM JSON '{"root": {"node_id": "R1", "kind": "item", "class_id": "seat_track"}}' ID 'T1' LANG 'de' UNITS eclass_units) = 1;
+----
+true	true
+
+query T
+SELECT SIMILARITY COMPONENTS [{'a': 'x', 'b': 'y'}, {'a': 'y', 'b': 'z'}]
+       = connected_components([{'a': 'x', 'b': 'y'}, {'a': 'y', 'b': 'z'}]);
+----
+true
+
+# --- FUSE, EMBED, SEMANTIC KEY, AAS inline scalars ---
+
+query IT
+SELECT
+    len(SIMILARITY FUSE (
+            STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+            TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384],
+            TRANSACTIONAL NULL::FLOAT[128]
+        ) WEIGHTS (0.5, 0.5, 0.0)),
+    SIMILARITY FUSE (
+            STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+            TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384],
+            TRANSACTIONAL NULL::FLOAT[128]
+        ) WEIGHTS (0.5, 0.5, 0.0)
+        = fuse_embeddings(
+            [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+            [0.2::FLOAT FOR i IN range(384)]::FLOAT[384],
+            NULL::FLOAT[128],
+            {'structural': 0.5, 'textual': 0.5, 'transactional': 0.0});
+----
+768	true
+
+# Named weights in SIMILARITY FUSE (order-independent, omitted modality defaults to 0.0)
+query T
+SELECT SIMILARITY FUSE (
+           TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384],
+           STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+           TRANSACTIONAL NULL::FLOAT[128]
+       ) WEIGHTS (TEXTUAL 0.2, STRUCTURAL 0.8)
+       = fuse_embeddings(
+           [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+           [0.2::FLOAT FOR i IN range(384)]::FLOAT[384],
+           NULL::FLOAT[128],
+           {'structural': 0.8, 'textual': 0.2, 'transactional': 0.0});
+----
+true
+
+query TT
+SELECT
+    SIMILARITY EMBED 'centrifugal pump seal kit' = embed_text('centrifugal pump seal kit'),
+    SIMILARITY EMBED 'valve seat' USING 'openai' CONFIG '{}' = embedding_backend('valve seat', 'openai', '{}');
+----
+true	true
+
+query TTT
+SELECT
+    SIMILARITY SEMANTIC KEY 'https://api.eclass-cdp.com/0173-1-02-AAC895-008',
+    SIMILARITY SEMANTIC KEY '0173-1#02-AAC895#008' KEEP VERSION,
+    SIMILARITY AAS B64URL 'https://lenvaro.example/aas/lx-8/sm/capabilities'
+        = aas_id_b64url('https://lenvaro.example/aas/lx-8/sm/capabilities');
+----
+0173-1#02-AAC895	0173-1#02-AAC895#008	true
+
+query TTTT
+SELECT
+    len(SIMILARITY AAS PARSE content ID 'RFQ-2026-117' UNITS eclass_units) > 0,
+    SIMILARITY AAS ISSUES OF content ID 'RFQ-2026-117' UNITS eclass_units
+        = aas_issues(content, 'RFQ-2026-117', (SELECT list(u) FROM eclass_units u)),
+    SIMILARITY AAS QUALITY OF content UNITS eclass_units
+        = aas_quality(content, (SELECT list(u) FROM eclass_units u)),
+    len(SIMILARITY AAS FROM TREES (SIMILARITY AAS PARSE content ID 'RFQ-2026-117')) > 0
+FROM read_text('test/data/aas/scenario/rfq_2026_117.aas.json');
+----
+true	true	true	true
+
+query T
+SELECT SIMILARITY AAS HIERARCHY OF content = aas_class_hierarchy(content)
+FROM read_text('test/data/aas/scenario/sealing/capability_taxonomy.aas.json');
+----
+true
+
+statement ok
+CREATE TABLE inline_cat AS SELECT * FROM (VALUES ('https://vocab.machinery.example/capability/HeatSealing', 'Heat sealing', 'Thermal joining')) t(class_id, label, definition);
+
+query T
+SELECT len(SIMILARITY AAS FROM TREES (SIMILARITY AAS PARSE content ID 'RFQ-2026-204') CATALOGUE (SELECT list(c) FROM inline_cat c)) > 0
+FROM read_text('test/data/aas/scenario/sealing/rfq_2026_204.aas.json');
+----
+true
+
+statement ok
+CREATE TABLE mini_nodes AS SELECT * FROM read_csv_auto('test/data/coverage/mini/tree_nodes.csv');
+
+statement ok
+CREATE TABLE mini_attrs AS SELECT * FROM read_csv_auto('test/data/coverage/mini/tree_attributes.csv');
+
+statement ok
+CREATE TABLE mini_trace AS
+SELECT * FROM tree_coverage_trace('Q1', candidates := ['S1'], nodes_table := 'mini_nodes', attrs_table := 'mini_attrs', mu := 0.0);
+
+query TT
+SELECT
+    len(SIMILARITY AAS FROM COVERAGE ('Q1', 'S1', 1.0, (SELECT list(t) FROM mini_trace t)) PREFIX 'urn:pump:results:') > 0,
+    SIMILARITY AAS FROM COVERAGE ('Q1', 'S1', 1.0, (SELECT list(t) FROM mini_trace t))
+        = coverage_result_to_aas('Q1', 'S1', 1.0, (SELECT list(t) FROM mini_trace t));
+----
+true	true
+
+# ============================================================================
+# Tier 2: Material Search, Lifecycle & BOM (17 functions/macros)
+# ============================================================================
+
+# --- SQL audit mode checks ---
+
+query T
+SELECT sql LIKE '%find_similar_materials_jaccard%' AND sql LIKE '%PUMP-NEW%'
+FROM (SIMILARITY SEARCH SQL 'PUMP-NEW' IN pump_bom USING JACCARD TOP 3);
+----
+true
+
+query T
+SELECT sql LIKE '%find_similar_materials_wl_kernel%' AND sql LIKE '%new_pumps%'
+FROM (SIMILARITY SEARCH SQL FROM new_pumps IN pump_bom USING WL KERNEL (DEPTH 4) TOP 3);
+----
+true
+
+query T
+SELECT sql LIKE '%infer_predecessors%' AND sql LIKE '%pump_movements%'
+FROM (SIMILARITY PREDECESSORS SQL OF 'PUMP-GEN2' IN pump_bom MOVEMENTS pump_movements WITH (lookback_months := 24));
+----
+true
+
+query T
+SELECT sql LIKE '%cold_start_analogs%' AND sql LIKE '%pump_movements%'
+FROM (SIMILARITY ANALOGS SQL OF 'PUMP-NEW' IN pump_bom MOVEMENTS pump_movements TOP 3);
+----
+true
+
+query T
+SELECT sql LIKE '%bom_explosion_multilevel%'
+FROM (BOM SQL EXPLODE 'PUMP-GEN1' DEPTH 3 FROM bom_header, bom_component);
+----
+true
+
+query T
+SELECT sql LIKE '%filter_recent_movements%'
+FROM (SIMILARITY MOVEMENTS SQL FROM pump_movements WINDOW 90 DAYS MIN QUANTITY 10);
+----
+true
+
+# --- E2E Pump/Motor Scenario: exact row-for-row parity vs underlying functions ---
+
+# Single Jaccard search
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY SEARCH 'PUMP-NEW' IN pump_bom USING JACCARD TOP 3
+        EXCEPT
+        SELECT * FROM find_similar_materials_jaccard('PUMP-NEW', 3, bom_table := 'pump_bom')
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM find_similar_materials_jaccard('PUMP-NEW', 3, bom_table := 'pump_bom')
+        EXCEPT
+        SIMILARITY SEARCH 'PUMP-NEW' IN pump_bom USING JACCARD TOP 3
+    ));
+----
+0	0
+
+# Single Containment search
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY SEARCH 'PUMP-GEN1' IN pump_bom USING CONTAINMENT TOP 3
+        EXCEPT
+        SELECT * FROM find_similar_materials_jaccard('PUMP-GEN1', 3, bom_table := 'pump_bom', mode := 'containment')
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM find_similar_materials_jaccard('PUMP-GEN1', 3, bom_table := 'pump_bom', mode := 'containment')
+        EXCEPT
+        SIMILARITY SEARCH 'PUMP-GEN1' IN pump_bom USING CONTAINMENT TOP 3
+    ));
+----
+0	0
+
+# Batch WL-kernel search
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY SEARCH FROM new_pumps IN pump_bom USING WL KERNEL (DEPTH 3) TOP 2
+        EXCEPT
+        SELECT * FROM find_similar_materials_wl_kernel(2, materials_table := 'new_pumps', bom_table := 'pump_bom', iterations := 3)
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM find_similar_materials_wl_kernel(2, materials_table := 'new_pumps', bom_table := 'pump_bom', iterations := 3)
+        EXCEPT
+        SIMILARITY SEARCH FROM new_pumps IN pump_bom USING WL KERNEL (DEPTH 3) TOP 2
+    ));
+----
+0	0
+
+# Batch Jaccard search
+query I
+SELECT count(*) = (SELECT count(*) FROM find_similar_materials_jaccard(2, materials_table := 'new_pumps', bom_table := 'pump_bom'))
+FROM (SIMILARITY SEARCH FROM new_pumps IN pump_bom USING JACCARD TOP 2);
+----
+true
+
+# Predecessor inference: PUMP-GEN2 succeeds PUMP-GEN1 (anti-correlated ramp-up/phase-out)
+query T
+SELECT predecessor_id
+FROM (SIMILARITY PREDECESSORS OF 'PUMP-GEN2' IN pump_bom MOVEMENTS pump_movements
+      WITH (lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8))
+LIMIT 1;
+----
+PUMP-GEN1
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY PREDECESSORS OF 'PUMP-GEN2' IN pump_bom MOVEMENTS pump_movements
+        WITH (lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8)
+        EXCEPT
+        SELECT * FROM infer_predecessors('PUMP-GEN2', lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8, bom_table := 'pump_bom', movements_table := 'pump_movements')
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM infer_predecessors('PUMP-GEN2', lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8, bom_table := 'pump_bom', movements_table := 'pump_movements')
+        EXCEPT
+        SIMILARITY PREDECESSORS OF 'PUMP-GEN2' IN pump_bom MOVEMENTS pump_movements
+        WITH (lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8)
+    ));
+----
+0	0
+
+# Batch PREDECESSORS / ANALOGS work both with and without OF before FROM
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY PREDECESSORS FROM new_pumps IN pump_bom MOVEMENTS pump_movements
+        WITH (lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8)
+        EXCEPT
+        SELECT * FROM infer_predecessors(materials_table := 'new_pumps', lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8, bom_table := 'pump_bom', movements_table := 'pump_movements')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY PREDECESSORS OF FROM new_pumps IN pump_bom MOVEMENTS pump_movements
+        WITH (lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8)
+        EXCEPT
+        SELECT * FROM infer_predecessors(materials_table := 'new_pumps', lookback_months := 24, min_similarity := 0.3, min_confidence := 0.5, min_overlapping_weeks := 8, bom_table := 'pump_bom', movements_table := 'pump_movements')
+    ));
+----
+0	0
+
+# Cold-start analogs: PUMP-NEW finds PUMP-GEN2 first and PUMP-GEN1 second (plus optional OF omitted)
+query T
+SELECT list(material_id ORDER BY similarity DESC, material_id)
+FROM (
+    SIMILARITY ANALOGS OF 'PUMP-NEW' IN pump_bom MOVEMENTS pump_movements TOP 2
+    WITH (min_history_months := 3)
+);
+----
+[PUMP-GEN2, PUMP-GEN1]
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY ANALOGS FROM new_pumps IN pump_bom MOVEMENTS pump_movements TOP 2
+        WITH (min_history_months := 3)
+        EXCEPT
+        SELECT * FROM cold_start_analogs(2, materials_table := 'new_pumps', min_history_months := 3, bom_table := 'pump_bom', movements_table := 'pump_movements')
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM cold_start_analogs(2, materials_table := 'new_pumps', min_history_months := 3, bom_table := 'pump_bom', movements_table := 'pump_movements')
+        EXCEPT
+        SIMILARITY ANALOGS OF FROM new_pumps IN pump_bom MOVEMENTS pump_movements TOP 2
+        WITH (min_history_months := 3)
+    ));
+----
+0	0
+
+# Optional USING on SIMILARITY SEARCH defaults to JACCARD; order-free Tier 2 clauses
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY SEARCH 'PUMP-NEW' IN pump_bom TOP 3
+        EXCEPT
+        SELECT * FROM find_similar_materials_jaccard('PUMP-NEW', 3, bom_table := 'pump_bom')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY SEARCH 'PUMP-NEW' USING JACCARD IN pump_bom TOP 3
+        EXCEPT
+        SELECT * FROM find_similar_materials_jaccard('PUMP-NEW', 3, bom_table := 'pump_bom')
+    ));
+----
+0	0
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        BOM EXPLODE 'PUMP-GEN1' FROM bom_header, bom_component DEPTH 3
+        EXCEPT
+        SELECT * FROM bom_explosion_multilevel('PUMP-GEN1', 3, 'bom_header', 'bom_component')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY ANALOGS OF 'PUMP-NEW' TOP 2 IN pump_bom MOVEMENTS pump_movements
+        EXCEPT
+        SELECT * FROM cold_start_analogs('PUMP-NEW', 2, bom_table := 'pump_bom', movements_table := 'pump_movements')
+    ));
+----
+0	0
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY MOVEMENTS FROM pump_movements MIN QUANTITY 10 WINDOW 90 DAYS
+    EXCEPT
+    SELECT * FROM filter_recent_movements('pump_movements', 90, 10)
+);
+----
+0
+
+# Real synthetic dataset lifecycle & structural tests (using loaded bom_items + goods_movements)
+query T
+SELECT material_id
+FROM (SIMILARITY SEARCH 'IDENT-PROD-A' IN bom_items USING JACCARD TOP 1);
+----
+IDENT-PROD-B
+
+# WL kernel distinguishes deep structure where flat Jaccard drops on S10-PROD-LINEAR vs S10-PROD-STAR
+query RRT
+SELECT
+    round(SIMILARITY SCORE 'S10-PROD-LINEAR' AGAINST 'S10-PROD-STAR' USING WL KERNEL (DEPTH 3, IN bom_items), 4),
+    round(SIMILARITY SCORE (SELECT list(child_id) FROM bom_items WHERE parent_id = 'S10-PROD-LINEAR')
+                   AGAINST (SELECT list(child_id) FROM bom_items WHERE parent_id = 'S10-PROD-STAR') USING JACCARD, 4),
+    SIMILARITY SCORE 'S10-PROD-LINEAR' AGAINST 'S10-PROD-STAR' USING WL KERNEL (DEPTH 3, IN bom_items)
+      > SIMILARITY SCORE (SELECT list(child_id) FROM bom_items WHERE parent_id = 'S10-PROD-LINEAR')
+                         AGAINST (SELECT list(child_id) FROM bom_items WHERE parent_id = 'S10-PROD-STAR') USING JACCARD;
+----
+0.8571	0.4286	true
+
+# S12 generation chain on default bom_items/goods_movements: S12-GEN-03 -> S12-GEN-02 (not S12-GEN-04)
+query II
+SELECT
+    count(*) FILTER (WHERE predecessor_id = 'S12-GEN-02'),
+    count(*) FILTER (WHERE predecessor_id = 'S12-GEN-04')
+FROM (
+    SIMILARITY PREDECESSORS OF 'S12-GEN-03'
+    WITH (min_confidence := 0.3, min_similarity := 0.4)
+);
+----
+1	0
+
+# SAP negative reversals (262/602) & co-moving active sibling must NOT rank as predecessor
+statement ok
+CREATE TABLE lifecycle_bom AS SELECT * FROM (VALUES
+    ('M-OLD', 'C1', 1.0), ('M-OLD', 'C2', 1.0), ('M-OLD', 'C3', 1.0),
+    ('M-NEW', 'C1', 1.0), ('M-NEW', 'C2', 1.0), ('M-NEW', 'C3', 1.0),
+    ('M-SIB', 'C1', 1.0), ('M-SIB', 'C2', 1.0), ('M-SIB', 'C3', 1.0)
+) t(parent_id, child_id, quantity);
+
+statement ok
+CREATE TABLE lifecycle_mov AS
+SELECT 'M-OLD' AS material_id, DATE '2025-01-06' + (w * 7)::INT AS movement_date, (100.0 - w * 3.0)::DOUBLE AS quantity, '261' AS movement_type FROM range(24) t(w)
+UNION ALL
+SELECT 'M-OLD', DATE '2025-07-07', -25.0, '262'
+UNION ALL
+SELECT 'M-OLD', DATE '2025-07-14', -10.0, '602'
+UNION ALL
+SELECT 'M-NEW', DATE '2025-02-17' + (w * 7)::INT, (15.0 + w * 4.0)::DOUBLE, '261' FROM range(24) t(w)
+UNION ALL
+SELECT 'M-SIB', DATE '2025-02-17' + (w * 7)::INT, (20.0 + w * 4.0)::DOUBLE, '261' FROM range(24) t(w);
+
+query II
+SELECT
+    count(*) FILTER (WHERE predecessor_id = 'M-OLD'),
+    count(*) FILTER (WHERE predecessor_id = 'M-SIB')
+FROM (
+    SIMILARITY PREDECESSORS OF 'M-NEW' IN lifecycle_bom MOVEMENTS lifecycle_mov
+    WITH (lookback_months := 24, min_similarity := 0.5, min_confidence := 0.5, min_overlapping_weeks := 8)
+);
+----
+1	0
+
+# --- BOM traversal & conversion (both full SIMILARITY BOM and short BOM alias) ---
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY BOM EXPLODE 'PUMP-GEN1' DEPTH 1 FROM bom_header, bom_component
+        EXCEPT
+        SELECT * FROM bom_explosion_1level('PUMP-GEN1', 'bom_header', 'bom_component')
+    )),
+    (SELECT count(*) FROM (
+        BOM EXPLODE 'PUMP-GEN1' DEPTH 3 FROM bom_header, bom_component
+        EXCEPT
+        SELECT * FROM bom_explosion_multilevel('PUMP-GEN1', 3, 'bom_header', 'bom_component')
+    ));
+----
+0	0
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        BOM WHERE USED 'MOTOR-STD-15KW' FROM bom_header, bom_component
+        EXCEPT
+        SELECT * FROM bom_where_used('MOTOR-STD-15KW', 'bom_header', 'bom_component')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY BOM COMMON 'PUMP-GEN1' AND 'PUMP-GEN2' FROM bom_header, bom_component
+        EXCEPT
+        SELECT * FROM bom_common_components('PUMP-GEN1', 'PUMP-GEN2', 'bom_header', 'bom_component')
+    ));
+----
+0	0
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        BOM NEIGHBORHOOD 'PUMP-GEN1' DEPTH 3 IN pump_bom
+        EXCEPT
+        SELECT * FROM bom_dfs_neighborhood('PUMP-GEN1', 3, 'pump_bom')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY BOM FINGERPRINT 'PUMP-GEN1' DEPTH 3 IN pump_bom
+        EXCEPT
+        SELECT * FROM wl_fingerprint('PUMP-GEN1', 3, 'pump_bom')
+    ));
+----
+0	0
+
+# BOM FINGERPRINT without optional IN defaults to 'bom_items'
+query II
+SELECT
+    (SELECT count(*) FROM (
+        BOM FINGERPRINT 'IDENT-PROD-A' DEPTH 2
+        EXCEPT
+        SELECT * FROM wl_fingerprint('IDENT-PROD-A', 2, 'bom_items')
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM wl_fingerprint('IDENT-PROD-A', 2, 'bom_items')
+        EXCEPT
+        BOM FINGERPRINT 'IDENT-PROD-A' DEPTH 2
+    ));
+----
+0	0
+
+# BOM CONVERT TO COMPONENTS rejects SOURCE (items_to_bom_component takes 1 arg)
+statement error
+BOM CONVERT pump_bom TO COMPONENTS SOURCE 'PLANT_DE';
+----
+<REGEX>:.*(SOURCE|not supported|Parser Error).*
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        BOM COMPONENTS FROM pump_bom FOR ('PUMP-GEN1', 'PUMP-GEN2')
+        EXCEPT
+        SELECT * FROM aggregate_material_components('pump_bom', ['PUMP-GEN1', 'PUMP-GEN2'])
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY BOM GRAPH SOURCE 'PLANT_DE'
+        EXCEPT
+        SELECT * FROM create_bom_property_graph(source_system := 'PLANT_DE')
+    ));
+----
+0	0
+
+query IIII
+SELECT
+    (SELECT count(*) FROM (
+        BOM CONVERT bom_header, bom_component TO ITEMS
+        EXCEPT
+        SELECT * FROM bom_to_items('bom_header', 'bom_component')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY BOM CONVERT pump_bom TO MATERIALS SOURCE 'PLANT_DE'
+        EXCEPT
+        SELECT * FROM items_to_materials('pump_bom', 'PLANT_DE')
+    )),
+    (SELECT count(*) FROM (
+        BOM CONVERT pump_bom TO HEADER SOURCE 'PLANT_DE'
+        EXCEPT
+        SELECT * FROM items_to_bom_header('pump_bom', 'PLANT_DE')
+    )),
+    (SELECT count(*) FROM (
+        BOM CONVERT pump_bom TO COMPONENTS
+        EXCEPT
+        SELECT * FROM items_to_bom_component('pump_bom')
+    ));
+----
+0	0	0	0
+
+# --- SIMILARITY MOVEMENTS ---
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY MOVEMENTS FROM pump_movements WINDOW 90 DAYS MIN QUANTITY 10
+        EXCEPT
+        SELECT * FROM filter_recent_movements('pump_movements', 90, 10)
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM filter_recent_movements('pump_movements', 90, 10)
+        EXCEPT
+        SIMILARITY MOVEMENTS FROM pump_movements WINDOW 90 DAYS MIN QUANTITY 10
+    ));
+----
+0	0
+
+# --- Composable inside WITH CTE ---
+
+query TT
+WITH sim_matches AS (
+    SIMILARITY SEARCH 'PUMP-NEW' IN pump_bom USING JACCARD TOP 2
+),
+recent_mov AS (
+    SIMILARITY MOVEMENTS FROM pump_movements WINDOW 60 DAYS MIN QUANTITY 0
+)
+SELECT s.material_id, count(r.movement_date) > 0 AS has_recent_activity
+FROM sim_matches s
+LEFT JOIN recent_mov r ON r.material_id = s.material_id
+GROUP BY s.material_id
+ORDER BY s.material_id;
+----
+PUMP-GEN1	true
+PUMP-GEN2	true

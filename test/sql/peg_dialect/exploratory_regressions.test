@@ -1,0 +1,667 @@
+# name: test/sql/peg_dialect/exploratory_regressions.test
+# description: Red-phase TDD regressions for exploratory audit findings (Bucket 1 PEG syntax
+#              fixes + PEG-level coverage of Bucket 2 core engine fixes).
+# group: [peg_dialect]
+
+require anofox_similarity
+
+statement ok
+SET active_grammar_extensions = ['similarity'];
+
+# ============================================================================
+# B1-P0-1: 4-segment catalog.schema.table.col across all 6 <table>.<col> rules
+# ============================================================================
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE TABLE docs (doc VARCHAR);
+
+statement ok
+INSERT INTO docs VALUES
+    ('{"tree_id":"WRONG_MAIN","root":{"node_id":"M1","kind":"item","label":"main_item","class_id":"c_main"}}');
+
+statement ok
+CREATE TABLE s1.docs (doc VARCHAR);
+
+statement ok
+INSERT INTO s1.docs VALUES
+    ('{"tree_id":"EXPECTED_S1","root":{"node_id":"S1","kind":"item","label":"s1_item","class_id":"c_s1"}}');
+
+# SIMILARITY TREES FROM JSON memory.s1.docs.doc AS NODES
+query T
+SELECT DISTINCT tree_id FROM (SIMILARITY TREES FROM JSON memory.s1.docs.doc AS NODES);
+----
+EXPECTED_S1
+
+query T
+SELECT sql LIKE '%memory.s1.docs%' AND sql NOT LIKE '%memory.docs%'
+FROM (SIMILARITY TREES SQL FROM JSON memory.s1.docs.doc AS NODES);
+----
+true
+
+# SIMILARITY FLOOR ON memory.s1.vecs.vec (decoy main.vecs -> 1.0, s1.vecs -> 0.0)
+statement ok
+CREATE TABLE vecs (vec DOUBLE[]);
+
+statement ok
+INSERT INTO vecs VALUES ([1.0, 0.0]), ([1.0, 0.0]);
+
+statement ok
+CREATE TABLE s1.vecs (vec DOUBLE[]);
+
+statement ok
+INSERT INTO s1.vecs VALUES ([1.0, 0.0]), ([0.0, 1.0]);
+
+query R
+SELECT floor FROM (SIMILARITY FLOOR ON memory.s1.vecs.vec);
+----
+0.0
+
+query T
+SELECT sql LIKE '%memory.s1.vecs%' AND sql NOT LIKE '%memory.vecs%'
+FROM (SIMILARITY FLOOR SQL ON memory.s1.vecs.vec);
+----
+true
+
+# All 4 AAS table rules: TREES, ISSUES, QUALITY, HIERARCHY
+# main.aas_docs is a clean decoy with no issues and no hierarchy relations;
+# s1.aas_docs has an unmapped property (issue) and a CapabilityGeneralizedBy relation.
+statement ok
+CREATE TABLE aas_docs (doc VARCHAR);
+
+statement ok
+INSERT INTO aas_docs VALUES ('{
+  "assetAdministrationShells": [{
+    "modelType": "AssetAdministrationShell",
+    "id": "urn:ex:main",
+    "idShort": "MainShell",
+    "assetInformation": {"assetKind": "Instance", "globalAssetId": "urn:ex:a:main"},
+    "submodels": [{"type": "ModelReference", "keys": [{"type": "Submodel", "value": "urn:ex:sm:main"}]}]
+  }],
+  "submodels": [{
+    "modelType": "Submodel",
+    "id": "urn:ex:sm:main",
+    "idShort": "MainSubmodel",
+    "kind": "Instance",
+    "submodelElements": [{
+      "modelType": "Property",
+      "idShort": "Serial",
+      "valueType": "xs:string",
+      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "0173-1#02-AAM556#002"}]},
+      "value": "MAIN-1"
+    }]
+  }]
+}');
+
+statement ok
+CREATE TABLE s1.aas_docs (doc VARCHAR);
+
+statement ok
+INSERT INTO s1.aas_docs VALUES ('{
+  "assetAdministrationShells": [{
+    "modelType": "AssetAdministrationShell",
+    "id": "urn:ex:s1",
+    "idShort": "S1Shell",
+    "assetInformation": {"assetKind": "Instance", "globalAssetId": "urn:ex:a:s1"},
+    "submodels": [{"type": "ModelReference", "keys": [{"type": "Submodel", "value": "urn:ex:sm:s1"}]}]
+  }],
+  "submodels": [{
+    "modelType": "Submodel",
+    "id": "urn:ex:sm:s1",
+    "idShort": "S1Submodel",
+    "kind": "Instance",
+    "submodelElements": [
+      {
+        "modelType": "Property",
+        "idShort": "UnmappedNote",
+        "valueType": "xs:string",
+        "value": "no semantic id"
+      },
+      {
+        "modelType": "SubmodelElementCollection",
+        "idShort": "CapSet",
+        "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/CapabilityDescription/CapabilitySet/1/0"}]},
+        "value": [
+          {
+            "modelType": "SubmodelElementCollection",
+            "idShort": "ChildCapContainer",
+            "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/CapabilityDescription/CapabilityContainer/1/0"}]},
+            "value": [
+              {
+                "modelType": "Capability",
+                "idShort": "ChildCap",
+                "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/CapabilityDescription/Capability/1/0"}]},
+                "supplementalSemanticIds": [{"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "urn:c:child"}]}]
+              },
+              {
+                "modelType": "SubmodelElementCollection",
+                "idShort": "CapabilityRelations",
+                "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/CapabilityDescription/CapabilityRelations/1/0"}]},
+                "value": [
+                  {
+                    "modelType": "SubmodelElementCollection",
+                    "idShort": "GeneralizedBySet",
+                    "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/CapabilityDescription/GeneralizedBySet/1/0"}]},
+                    "value": [
+                      {
+                        "modelType": "RelationshipElement",
+                        "idShort": "GeneralizedBy0",
+                        "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/CapabilityDescription/CapabilityGeneralizedBy/1/0"}]},
+                        "first": {"type": "ModelReference", "keys": [
+                          {"type": "Submodel", "value": "urn:ex:sm:s1"},
+                          {"type": "SubmodelElementCollection", "value": "CapSet"},
+                          {"type": "SubmodelElementCollection", "value": "ChildCapContainer"},
+                          {"type": "Capability", "value": "ChildCap"}
+                        ]},
+                        "second": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "urn:c:parent"}]}
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }]
+}');
+
+query T
+SELECT DISTINCT tree_id FROM (AAS TREES FROM TABLE memory.s1.aas_docs.doc AS NODES);
+----
+urn:ex:s1
+
+query TT
+SELECT DISTINCT tree_id, issue FROM (AAS ISSUES FROM TABLE memory.s1.aas_docs.doc) WHERE issue = 'unmapped_text';
+----
+urn:ex:s1	unmapped_text
+
+query T
+SELECT submodel FROM (AAS QUALITY FROM TABLE memory.s1.aas_docs.doc);
+----
+S1Submodel
+
+query TT
+SELECT class_id, parent_class_id FROM (AAS HIERARCHY FROM TABLE memory.s1.aas_docs.doc);
+----
+urn:c:child	urn:c:parent
+
+query TTTT
+SELECT
+    (SELECT sql LIKE '%memory.s1.aas_docs%' AND sql NOT LIKE '%memory.aas_docs%' FROM (AAS SQL TREES FROM TABLE memory.s1.aas_docs.doc AS NODES)),
+    (SELECT sql LIKE '%memory.s1.aas_docs%' AND sql NOT LIKE '%memory.aas_docs%' FROM (AAS SQL ISSUES FROM TABLE memory.s1.aas_docs.doc)),
+    (SELECT sql LIKE '%memory.s1.aas_docs%' AND sql NOT LIKE '%memory.aas_docs%' FROM (AAS SQL QUALITY FROM TABLE memory.s1.aas_docs.doc)),
+    (SELECT sql LIKE '%memory.s1.aas_docs%' AND sql NOT LIKE '%memory.aas_docs%' FROM (AAS SQL HIERARCHY FROM TABLE memory.s1.aas_docs.doc));
+----
+true	true	true	true
+
+# ============================================================================
+# B1-P0-2: Quoted dotted table "a.b" and quoted identifiers with spaces,
+#          apostrophes, and hyphens
+# ============================================================================
+
+statement ok
+CREATE TABLE "a.b" (parent_id VARCHAR, child_id VARCHAR);
+
+statement ok
+INSERT INTO "a.b" VALUES ('P1', 'C1'), ('P2', 'C1');
+
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE TABLE a.b (parent_id VARCHAR, child_id VARCHAR);
+
+statement ok
+INSERT INTO a.b VALUES ('P1', 'WRONG_C'), ('WRONG_SCHEMA_ROW', 'WRONG_C');
+
+query T
+SELECT material_id FROM (SIMILARITY SEARCH 'P1' IN "a.b" TOP 5);
+----
+P2
+
+query T
+SELECT component FROM (BOM FINGERPRINT 'P1' DEPTH 2 IN "a.b");
+----
+C1
+
+query T
+SELECT component FROM (BOM NEIGHBORHOOD 'P1' DEPTH 2 IN "a.b");
+----
+C1
+
+query T
+SELECT DISTINCT components[1] FROM (BOM COMPONENTS FROM "a.b") ORDER BY 1;
+----
+C1
+
+# Quoted table with space
+statement ok
+CREATE TABLE "my bom" (parent_id VARCHAR, child_id VARCHAR);
+
+statement ok
+INSERT INTO "my bom" VALUES ('P1', 'C1'), ('P2', 'C1');
+
+query T
+SELECT material_id FROM (SIMILARITY SEARCH 'P1' IN "my bom" TOP 5);
+----
+P2
+
+# Quoted table with hyphen
+statement ok
+CREATE TABLE "my-bom" (parent_id VARCHAR, child_id VARCHAR);
+
+statement ok
+INSERT INTO "my-bom" VALUES ('P1', 'C1'), ('P2', 'C1');
+
+query T
+SELECT material_id FROM (SIMILARITY SEARCH 'P1' IN "my-bom" TOP 5);
+----
+P2
+
+# Quoted table with space in COVER TREES
+statement ok
+CREATE TABLE "my nodes" AS
+SELECT * FROM (VALUES
+    ('Q', 'Q.1', NULL::VARCHAR, 'item', 'AND', 'pump', 'pump', 1.0::DOUBLE),
+    ('C', 'C.1', NULL::VARCHAR, 'item', 'AND', 'pump', 'pump', 1.0::DOUBLE)
+) t(tree_id, node_id, parent_id, node_kind, edge_type, label, class_id, count);
+
+query I
+SELECT count(*) FROM (
+    COVER TREES 'Q' FROM "my nodes" (NO ATTRS) AGAINST "my nodes" (NO ATTRS) CANDIDATES ('C')
+);
+----
+1
+
+# Quoted table with apostrophe in COVER ENTITY
+statement ok
+CREATE TABLE "o'reilly caps" AS
+SELECT * FROM (VALUES ('E1', 'f1'), ('E2', 'f1')) t(entity_id, feature_id);
+
+query T
+SELECT entity_id FROM (COVER ENTITY 'E1' IN "o'reilly caps" (entity_id, feature_id, UNWEIGHTED));
+----
+E2
+
+# Quoted columns ("my col" and "a.b") in CLUSTER and FLOOR ON
+statement ok
+CREATE TABLE "p cols" AS
+SELECT * FROM (VALUES ('X', 'Y', 0.9::DOUBLE, 0.9::DOUBLE)) t(a, b, "my col", "a.b");
+
+query I
+SELECT count(DISTINCT cluster_id) FROM (SIMILARITY CLUSTER "p cols" (a, b, SCORE "my col") THRESHOLD 0.8);
+----
+1
+
+query I
+SELECT count(DISTINCT cluster_id) FROM (SIMILARITY CLUSTER "p cols" (a, b, SCORE "a.b") THRESHOLD 0.8);
+----
+1
+
+statement ok
+CREATE TABLE "q vecs" AS
+SELECT * FROM (VALUES ([1.0, 0.0]::DOUBLE[]), ([0.0, 1.0]::DOUBLE[])) t("a.b");
+
+query R
+SELECT floor FROM (SIMILARITY FLOOR ON "q vecs"."a.b");
+----
+0.0
+
+# ============================================================================
+# B1-P1-1: AAS FIND ... SATISFYING '<lit>' UNITS <tbl>
+# ============================================================================
+
+statement ok
+CREATE TABLE r_units AS
+SELECT 'ksi' AS symbol, NULL::VARCHAR[] AS alias, NULL::VARCHAR[] AS unit_id,
+       'pressure' AS dimension, 6894757.293168 AS factor, 0.0 AS "offset";
+
+statement ok
+CREATE TABLE r_attrs AS
+SELECT 'T1' AS tree_id, 'N1' AS node_id, 'A1' AS attr_id, 'pressure' AS name,
+       2000000.0 AS lo, 2000000.0 AS hi, 'pressure' AS dimension, 'Pa' AS unit,
+       NULL::VARCHAR AS bound, NULL::VARCHAR AS category, '0173-1#02-BAA201#008' AS attr_key;
+
+query IT
+SELECT count(*), bool_and(satisfied)
+FROM (AAS FIND '0173-1#02-BAA201#008' SATISFYING 'at least 0.25 ksi' UNITS r_units IN r_attrs);
+----
+1	true
+
+query IT
+SELECT count(*), bool_and(satisfied)
+FROM (AAS FIND '0173-1#02-BAA201#008' SATISFYING 'at least 0.25 ksi' LANG 'en' UNITS r_units IN r_attrs);
+----
+1	true
+
+query T
+SELECT sql LIKE '%attrs_satisfying%' AND sql LIKE '%unit_table%' AND sql NOT LIKE '%(SELECT %'
+FROM (AAS SQL FIND '0173-1#02-BAA201#008' SATISFYING 'at least 0.25 ksi' UNITS r_units IN r_attrs);
+----
+true
+
+# ============================================================================
+# B1-P1-2: Unary '-' in PEG expression slots
+# ============================================================================
+
+query R
+SELECT round((SIMILARITY NORMALIZE -40 UNIT '°C').value, 2);
+----
+233.15
+
+query R
+SELECT round((SIMILARITY QUANTITY '-40 °C').lo, 2);
+----
+233.15
+
+statement error
+SELECT SIMILARITY FUSE (
+    STRUCTURAL [1.0::FLOAT FOR i IN range(256)]::FLOAT[256],
+    TEXTUAL [0.5::FLOAT FOR i IN range(384)]::FLOAT[384],
+    TRANSACTIONAL NULL::FLOAT[128]
+) WEIGHTS (STRUCTURAL -0.5, TEXTUAL 1.5);
+----
+<REGEX>:.*weights must be finite and non-negative.*
+
+statement error
+SELECT SIMILARITY SCORE [1.0, 0.0] AGAINST [0.8, 0.6] USING CALIBRATED COSINE (FLOOR -0.1);
+----
+<REGEX>:.*floor must be in \[0, 1\).*
+
+# Binary subtraction immediately after a PEG expression still works
+query R
+SELECT (SIMILARITY SCORE [1.0, 0.0] AGAINST [1.0, 0.0] USING CALIBRATED COSINE (FLOOR 0.5)) - 0.25;
+----
+0.75
+
+# Negative literal inside WL KERNEL (DEPTH -1) parses cleanly without parser error
+statement ok
+CREATE TABLE bom_items (parent_id VARCHAR, child_id VARCHAR);
+
+statement ok
+INSERT INTO bom_items VALUES ('P1', 'C1');
+
+query R
+SELECT SIMILARITY SCORE 'a' AGAINST 'b' USING WL KERNEL (DEPTH -1);
+----
+0.0
+
+# ============================================================================
+# B1-P1-3: SIMILARITY ERP SAP MATERIALS ... WITH (...) & BOM SQL EXPLODE
+# ============================================================================
+
+statement ok
+CREATE TABLE mara AS
+SELECT * FROM (VALUES ('M-100', 'FERT', 'PUMP', '20240101', NULL::VARCHAR)) t(matnr, mtart, matkl, ersda, lvorm);
+
+statement ok
+CREATE TABLE makt AS
+SELECT * FROM (VALUES ('M-100', 'E', 'Centrifugal Pump', 'CENTRIFUGAL PUMP')) t(matnr, spras, maktx, maktg);
+
+query T
+SELECT material_id FROM (SIMILARITY ERP SAP MATERIALS FROM mara WITH (language := 'E'));
+----
+M-100
+
+query TT
+SELECT material_id, description FROM (SIMILARITY ERP SAP MATERIALS FROM mara DESC makt WITH (language := 'E'));
+----
+M-100	Centrifugal Pump
+
+query T
+SELECT sql LIKE '%sap_to_materials_with_desc%' AND sql LIKE '%language := ''E''%'
+FROM (SIMILARITY ERP SQL SAP MATERIALS FROM mara DESC makt WITH (language := 'E'));
+----
+true
+
+query T
+SELECT sql
+FROM (BOM SQL EXPLODE 'R');
+----
+SELECT * FROM bom_explosion_multilevel('R', 10)
+
+# ============================================================================
+# PEG-level checks for Bucket 2 core engine fixes
+# ============================================================================
+
+# CLUSTER rejects NaN score
+statement ok
+CREATE TABLE p_nan (a VARCHAR, b VARCHAR, score DOUBLE);
+
+statement ok
+INSERT INTO p_nan VALUES ('E1', 'E2', 'NaN'::DOUBLE);
+
+statement error
+SIMILARITY CLUSTER p_nan THRESHOLD 0.99;
+----
+<REGEX>:.*non-finite.*
+
+# EVALUATE RANKING and THRESHOLD reject NaN score
+statement ok
+CREATE TABLE r_nan AS
+SELECT * FROM (VALUES ('q1', 'bad', 'NaN'::DOUBLE), ('q1', 'good', 0.99::DOUBLE)) t(query_id, candidate_id, coverage);
+
+statement ok
+CREATE TABLE g_nan AS
+SELECT * FROM (VALUES ('q1', 'bad', 0.0::DOUBLE), ('q1', 'good', 1.0::DOUBLE)) t(query_id, candidate_id, true_coverage);
+
+statement error
+SIMILARITY EVALUATE RANKING r_nan AGAINST g_nan AT K (1);
+----
+<REGEX>:.*non-finite.*
+
+statement error
+SIMILARITY EVALUATE THRESHOLD r_nan AGAINST g_nan PRECISION 0.95 GOOD 0.9;
+----
+<REGEX>:.*non-finite.*
+
+# FLOOR rejects NaN vector and clamps obtuse centered median to 0.0
+statement ok
+CREATE TABLE v_nan (vec DOUBLE[]);
+
+statement ok
+INSERT INTO v_nan VALUES ([1.0, 'NaN'::DOUBLE]), ([1.0, 0.0]);
+
+statement error
+SIMILARITY FLOOR ON v_nan.vec;
+----
+<REGEX>:.*non-finite.*
+
+statement ok
+CREATE TABLE v_obtuse (vec DOUBLE[]);
+
+statement ok
+INSERT INTO v_obtuse VALUES ([1.0, 0.0]), ([-0.5, 0.8660254]), ([-0.5, -0.8660254]);
+
+query R
+SELECT floor FROM (SIMILARITY FLOOR ON v_obtuse.vec);
+----
+0.0
+
+# CLASSIFY accepts multi-source items sharing (NULL, 'shared')
+statement ok
+CREATE TABLE cls_cat AS
+SELECT * FROM (VALUES ('c1', [1.0, 0.0]::DOUBLE[]), ('c2', [0.0, 1.0]::DOUBLE[])) t(class_id, vec);
+
+statement ok
+CREATE TABLE cls_items AS
+SELECT * FROM (VALUES
+    (NULL::VARCHAR, 'shared', 'web', [1.0, 0.0]::DOUBLE[]),
+    (NULL::VARCHAR, 'shared', 'chat', [0.9, 0.1]::DOUBLE[])
+) t(tree_id, node_id, source, vec);
+
+query II
+SELECT count(*), count(DISTINCT source)
+FROM (SIMILARITY CLASSIFY cls_items TO CATALOGUE cls_cat);
+----
+4	2
+
+# WL KERNEL returns NULL on NULL input
+query T
+SELECT SIMILARITY SCORE NULL::VARCHAR AGAINST 'P1' USING WL KERNEL;
+----
+NULL
+
+# COVERAGE KERNEL rejects malformed structs missing node_id / node_kind
+statement error
+SELECT SIMILARITY SCORE [{'bad': 1}] AGAINST [{'bad': 1}] USING COVERAGE KERNEL;
+----
+<REGEX>:.*node_id.*node_kind.*
+
+# EMBED TS FEATURES mentions anofox_forecast when optional extension is not loaded
+statement ok
+CREATE TABLE gm (material_id VARCHAR, movement_date DATE, movement_type VARCHAR, quantity DOUBLE);
+
+statement ok
+INSERT INTO gm VALUES ('M1', DATE '2024-01-01', '261', 1.0);
+
+statement error
+SIMILARITY EMBED TS FEATURES FROM gm;
+----
+<REGEX>:.*anofox_forecast.*
+
+# Missing relation hint mentions CTE / TEMP TABLE / VIEW
+statement error
+SIMILARITY CLUSTER missing_cte THRESHOLD 0.8;
+----
+<REGEX>:.*does not exist.*(CTE|TEMP TABLE|VIEW).*
+
+# SATISFIES respects tol := 0, soft_band := 0 for temperature hard limits
+query R
+SELECT (SIMILARITY SATISFIES '80.5 °C' FOR 'max. 80 °C' WITH (tol := 0, soft_band := 0)).score;
+----
+0.0
+
+# ============================================================================
+# P2-3: Flexible clause ordering in CLASSIFY, COVER LSH, and CLUSTER
+# ============================================================================
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY CLASSIFY cls_items TO CATALOGUE cls_cat TOP 1 USING CENTROID
+);
+----
+2
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY CLASSIFY cls_items TO CATALOGUE cls_cat WITH (temperature := 0.5) USING CENTROID TOP 1
+);
+----
+2
+
+statement ok
+CREATE TABLE p2_lsh_feats AS
+SELECT * FROM (VALUES
+    ('E1', 'f1', 1.0::DOUBLE), ('E1', 'f2', 1.0::DOUBLE),
+    ('E2', 'f1', 1.0::DOUBLE), ('E2', 'f3', 1.0::DOUBLE)
+) t(entity_id, feature_id, weight);
+
+statement ok
+CREATE TABLE p2_lsh_idx AS
+SELECT * FROM minhash_index(feature_table := 'p2_lsh_feats', num_hashes := 64);
+
+statement ok
+CREATE TABLE p2_lsh_bands AS
+SELECT * FROM minhash_bands('p2_lsh_idx');
+
+statement ok
+CREATE TABLE p2_lsh_q AS
+SELECT 'Q1' AS query_id, 'f1' AS feature_id, 1.0::DOUBLE AS weight
+UNION ALL SELECT 'Q1', 'f2', 1.0::DOUBLE;
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx TOP 5 USING LSH CONTAINMENT
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'containment')
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx TOP 5 USING LSH JACCARD (THRESHOLD 0.5)
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'jaccard', threshold := 0.5)
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx TOP 5 (BANDS p2_lsh_bands) USING LSH JACCARD (THRESHOLD 0.5)
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'jaccard', threshold := 0.5, bands_table := 'p2_lsh_bands')
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    COVER FROM p2_lsh_q IN INDEX p2_lsh_idx USING LSH JACCARD (THRESHOLD 0.5) (BANDS p2_lsh_bands) TOP 5
+    EXCEPT
+    SELECT * FROM find_covering_entities_lsh('p2_lsh_q', 'p2_lsh_idx', k := 5, mode := 'jaccard', threshold := 0.5, bands_table := 'p2_lsh_bands')
+);
+----
+0
+
+statement ok
+CREATE TABLE p2_pairs (a VARCHAR, b VARCHAR, s DOUBLE);
+
+statement ok
+INSERT INTO p2_pairs VALUES ('X', 'Y', 0.9), ('Y', 'Z', 0.5);
+
+query II
+SELECT count(*), count(DISTINCT cluster_id)
+FROM (SIMILARITY CLUSTER p2_pairs THRESHOLD 0.8 (a, b, SCORE s));
+----
+3	2
+
+# ============================================================================
+# P2-5: Scalar SIMILARITY FUSE optional modalities default to NULL
+# ============================================================================
+
+query I
+SELECT len(SIMILARITY FUSE (
+    STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+    TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384]
+) WEIGHTS (STRUCTURAL 0.5, TEXTUAL 0.5));
+----
+768
+
+query T
+SELECT SIMILARITY FUSE (
+    STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+    TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384]
+) WEIGHTS (STRUCTURAL 0.5, TEXTUAL 0.5)
+= SIMILARITY FUSE (
+    STRUCTURAL [0.1::FLOAT FOR i IN range(256)]::FLOAT[256],
+    TEXTUAL [0.2::FLOAT FOR i IN range(384)]::FLOAT[384],
+    TRANSACTIONAL NULL::FLOAT[128]
+) WEIGHTS (STRUCTURAL 0.5, TEXTUAL 0.5);
+----
+true
+
+# ============================================================================
+# P2-8a: Built-in lb and psi units in SIMILARITY QUANTITY & SHOW SIMILARITY UNITS
+# ============================================================================
+
+query RT
+SELECT round((SIMILARITY QUANTITY '10 lb').lo, 4), (SIMILARITY QUANTITY '10 lb').dimension;
+----
+4.5359	mass
+
+query RT
+SELECT round((SIMILARITY QUANTITY '250 psi').lo, 2), (SIMILARITY QUANTITY '250 psi').dimension;
+----
+1723689.32	pressure
+
+query I
+SELECT count(*) FROM (SHOW SIMILARITY UNITS) WHERE symbol IN ('lb', 'psi');
+----
+2

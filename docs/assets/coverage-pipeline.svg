@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="430" viewBox="0 0 1040 430" role="img" aria-labelledby="cp-title cp-desc">
+  <title id="cp-title">anofox-similarity Two-Stage Requirements Coverage Pipeline</title>
+  <desc id="cp-desc">Step-by-step flow from tender JSON or AAS shells through unit normalization, stage 1 recall, stage 2 coverage kernel assignment and directional bound scoring, to ranked offers OFFER-A (1.00, 0 gaps) and OFFER-B (0.50, 1 gap: headrest 0.05 m vs at_least 0.06 m).</desc>
+
+  <defs>
+    <marker id="cp-arrow-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 Z" fill="#FF4500"/>
+    </marker>
+    <marker id="cp-arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 Z" fill="#87CEEB"/>
+    </marker>
+    <marker id="cp-arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 9 5 L 0 9 Z" fill="#00FF00"/>
+    </marker>
+    <pattern id="cp-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#181818" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1040" height="430" fill="#0A0A0A"/>
+  <rect x="0" y="0" width="1040" height="430" fill="url(#cp-grid)"/>
+  <rect x="1" y="1" width="1038" height="428" fill="none" stroke="#333333" stroke-width="2"/>
+
+  <!-- Header -->
+  <rect x="1" y="1" width="1038" height="54" fill="#111111"/>
+  <line x1="0" y1="55" x2="1040" y2="55" stroke="#FF4500" stroke-width="2"/>
+  <g transform="translate(24, 14) scale(1.08)">
+    <path fill="#FF4500" fill-rule="evenodd" clip-rule="evenodd" d="M12 22L4 16L3 3L9 9L12 6L15 9L21 3L20 16L12 22ZM8 12H10V14H8V12ZM14 12H16V14H14V12Z"/>
+  </g>
+  <text x="62" y="33" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15.5" font-weight="700" fill="#FFFFFF">TWO-STAGE COVERAGE PIPELINE</text>
+  <text x="348" y="33" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="12.5" fill="#9CA3AF">// ASYMMETRIC REQUIREMENTS MATCHING &amp; GAP TRACE</text>
+  <rect x="826" y="16" width="190" height="24" fill="#0A0A0A" stroke="#FF4500" stroke-width="1"/>
+  <text x="921" y="32" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#FF4500">DIRECTIONAL · NON-SYMMETRIC</text>
+
+  <!-- ==================== TOP ROW: 4 PIPELINE STAGES ==================== -->
+  <!-- Stage 1: Ingest & Unnest -->
+  <rect x="31" y="84" width="212" height="122" fill="#87CEEB"/>
+  <rect x="28" y="81" width="212" height="122" fill="#111111" stroke="#87CEEB" stroke-width="1.5"/>
+  <rect x="28" y="81" width="212" height="24" fill="#1A1A1A"/>
+  <line x1="28" y1="105" x2="240" y2="105" stroke="#87CEEB" stroke-width="1"/>
+  <text x="40" y="97" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#87CEEB">STEP 1 // INGEST</text>
+  <text x="40" y="127" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">Trees &amp; Attributes</text>
+  <text x="40" y="146" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#E0E0E0">JSON tenders or AAS/AASX</text>
+  <text x="40" y="162" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Validate structure &amp; OR groups</text>
+  <rect x="40" y="173" width="188" height="20" fill="#1A1A1A" stroke="#333333" stroke-width="1"/>
+  <text x="48" y="187" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" fill="#FF581A">AS NODES | AS ATTRIBUTES</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="244" y1="142" x2="275" y2="142" stroke="#87CEEB" stroke-width="2" marker-end="url(#cp-arrow-blue)"/>
+
+  <!-- Stage 2: Parse Units & Classify -->
+  <rect x="281" y="84" width="212" height="122" fill="#87CEEB"/>
+  <rect x="278" y="81" width="212" height="122" fill="#111111" stroke="#87CEEB" stroke-width="1.5"/>
+  <rect x="278" y="81" width="212" height="24" fill="#1A1A1A"/>
+  <line x1="278" y1="105" x2="490" y2="105" stroke="#87CEEB" stroke-width="1"/>
+  <text x="290" y="97" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#87CEEB">STEP 2 // NORMALIZE</text>
+  <text x="290" y="127" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">SI Units &amp; Classes</text>
+  <text x="290" y="146" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#E0E0E0">EN/DE text → base unit + bound</text>
+  <text x="290" y="162" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Overrides + optional BYO vectors</text>
+  <rect x="290" y="173" width="188" height="20" fill="#1A1A1A" stroke="#333333" stroke-width="1"/>
+  <text x="298" y="187" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" fill="#FF581A">parse_quantity · classify</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="494" y1="142" x2="525" y2="142" stroke="#87CEEB" stroke-width="2" marker-end="url(#cp-arrow-blue)"/>
+
+  <!-- Stage 3: Stage 1 Recall -->
+  <rect x="531" y="84" width="212" height="122" fill="#FF4500"/>
+  <rect x="528" y="81" width="212" height="122" fill="#111111" stroke="#FF4500" stroke-width="1.5"/>
+  <rect x="528" y="81" width="212" height="24" fill="#1A1A1A"/>
+  <line x1="528" y1="105" x2="740" y2="105" stroke="#FF4500" stroke-width="1"/>
+  <text x="540" y="97" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#FF4500">STEP 3 // STAGE 1 RECALL</text>
+  <text x="540" y="127" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">Top-K Filtering</text>
+  <text x="540" y="146" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#E0E0E0">Weighted containment multiset</text>
+  <text x="540" y="162" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Optional MinHash / LSH bands</text>
+  <rect x="540" y="173" width="188" height="20" fill="#1A1A1A" stroke="#333333" stroke-width="1"/>
+  <text x="548" y="187" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" fill="#FF581A">coverage_recall · INDEX</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="744" y1="142" x2="775" y2="142" stroke="#FF4500" stroke-width="2" marker-end="url(#cp-arrow-orange)"/>
+
+  <!-- Stage 4: Stage 2 Coverage Kernel -->
+  <rect x="781" y="84" width="231" height="122" fill="#FF4500"/>
+  <rect x="778" y="81" width="231" height="122" fill="#151515" stroke="#FF4500" stroke-width="2"/>
+  <rect x="778" y="81" width="231" height="24" fill="#FF4500"/>
+  <text x="790" y="97" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#0A0A0A">STEP 4 // STAGE 2 KERNEL</text>
+  <text x="790" y="127" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">Assignment &amp; Bounds</text>
+  <text x="790" y="146" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#E0E0E0">OR variants + extensive counts</text>
+  <text x="790" y="162" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Directional tolerance &amp; gap flag</text>
+  <rect x="790" y="173" width="207" height="20" fill="#1A1A1A" stroke="#FF4500" stroke-width="1"/>
+  <text x="798" y="187" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" fill="#FF581A">COVER TREES | SIMILARITY GAPS</text>
+
+  <!-- Vertical separator into Worked Trace -->
+  <line x1="28" y1="229" x2="1012" y2="229" stroke="#333333" stroke-width="1" stroke-dasharray="6,4"/>
+  <rect x="28" y="220" width="268" height="18" fill="#0A0A0A"/>
+  <text x="34" y="233" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700" fill="#FF4500">CONCRETE TRACE // REQ vs OFFER-A &amp; OFFER-B</text>
+
+  <!-- ==================== BOTTOM ROW: WORKED EXAMPLE ==================== -->
+  <!-- REQ Card -->
+  <rect x="31" y="257" width="286" height="150" fill="#222222"/>
+  <rect x="28" y="254" width="286" height="150" fill="#111111" stroke="#FFFFFF" stroke-width="1.5"/>
+  <rect x="28" y="254" width="286" height="24" fill="#1A1A1A"/>
+  <text x="40" y="270" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#FFFFFF">REQUEST: 'REQ' (2 items)</text>
+
+  <g font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">
+    <text x="40" y="297" fill="#87CEEB">REQ.1  class=heating</text>
+    <text x="48" y="314" fill="#E0E0E0">time to 37°C : max. 180 s</text>
+    <text x="48" y="329" fill="#E0E0E0">current draw : höchstens 8 A</text>
+    <line x1="40" y1="340" x2="302" y2="340" stroke="#222222" stroke-width="1"/>
+    <text x="40" y="358" fill="#87CEEB">REQ.2  class=headrest</text>
+    <text x="48" y="375" fill="#E0E0E0">height travel: at least 60 mm</text>
+    <text x="48" y="391" fill="#9CA3AF">→ normalized : at_least 0.06 m</text>
+  </g>
+
+  <!-- Clean mid-height fork from REQ card to BOTH OFFER-A and OFFER-B -->
+  <line x1="317" y1="329" x2="342" y2="329" stroke="#87CEEB" stroke-width="1.6"/>
+  <circle cx="342" cy="329" r="3" fill="#87CEEB"/>
+  <!-- Upper fork into OFFER-A -->
+  <line x1="342" y1="329" x2="357" y2="329" stroke="#00FF00" stroke-width="1.6" marker-end="url(#cp-arrow-green)"/>
+  <!-- Clean horizontal pass-over track at y=244 (just above OFFER-A) down into OFFER-B -->
+  <path d="M 342 329 L 342 245 L 690 245 L 690 329 L 698 329" fill="none" stroke="#FF4500" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#cp-arrow-orange)"/>
+
+  <!-- OFFER-A Result Card (PASS) -->
+  <rect x="364" y="257" width="314" height="150" fill="#222222"/>
+  <rect x="361" y="254" width="314" height="150" fill="#111111" stroke="#00FF00" stroke-width="1.5"/>
+  <rect x="361" y="254" width="314" height="24" fill="#1A1A1A"/>
+  <text x="373" y="270" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#00FF00">OFFER-A // coverage = 1.000 · n_gaps = 0</text>
+
+  <g font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">
+    <text x="373" y="297" fill="#00FF00">✓</text>
+    <text x="389" y="297" fill="#E0E0E0">Aufheizzeit</text>
+    <text x="488" y="297" fill="#E0E0E0">: 150 s ≤ 180 s</text>
+    <text x="663" y="297" text-anchor="end" fill="#00FF00">1.0</text>
+
+    <text x="373" y="316" fill="#00FF00">✓</text>
+    <text x="389" y="316" fill="#E0E0E0">Stromaufnahme</text>
+    <text x="488" y="316" fill="#E0E0E0">: 7,5 A ≤ 8 A</text>
+    <text x="663" y="316" text-anchor="end" fill="#00FF00">1.0</text>
+
+    <text x="373" y="335" fill="#00FF00">✓</text>
+    <text x="389" y="335" fill="#E0E0E0">Verstellweg</text>
+    <text x="488" y="335" fill="#E0E0E0">: 8 cm (0.08 m)</text>
+    <text x="663" y="335" text-anchor="end" fill="#00FF00">1.0</text>
+
+    <line x1="373" y1="351" x2="663" y2="351" stroke="#222222" stroke-width="1"/>
+    <text x="373" y="369" font-family="'Inter', system-ui, sans-serif" font-size="10.5" fill="#9CA3AF">DE/EN unit conversion ('8 cm' → 0.08 m)</text>
+    <text x="373" y="387" font-family="'Inter', system-ui, sans-serif" font-size="10.5" fill="#9CA3AF">Extra offer items carry zero penalty.</text>
+  </g>
+
+  <!-- OFFER-B Result Card (GAP) -->
+  <rect x="705" y="257" width="307" height="150" fill="#FF4500"/>
+  <rect x="702" y="254" width="307" height="150" fill="#151515" stroke="#FF4500" stroke-width="1.5"/>
+  <rect x="702" y="254" width="307" height="24" fill="#1A1A1A"/>
+  <text x="714" y="270" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#FF4500">OFFER-B // coverage = 0.500 · n_gaps = 1</text>
+
+  <g font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">
+    <text x="714" y="297" fill="#00FF00">✓</text>
+    <text x="730" y="297" fill="#E0E0E0">heat-up time</text>
+    <text x="822" y="297" fill="#E0E0E0">: 170 s ≤ 180 s</text>
+    <text x="995" y="297" text-anchor="end" fill="#00FF00">1.0</text>
+
+    <text x="714" y="316" fill="#00FF00">✓</text>
+    <text x="730" y="316" fill="#E0E0E0">current</text>
+    <text x="822" y="316" fill="#E0E0E0">: 7 A ≤ 8 A</text>
+    <text x="995" y="316" text-anchor="end" fill="#00FF00">1.0</text>
+
+    <rect x="712" y="324" width="287" height="22" fill="#2A120A" stroke="#FF4500" stroke-width="1"/>
+    <text x="720" y="339" font-size="11" font-weight="700" fill="#FF4500">×</text>
+    <text x="734" y="339" fill="#FFFFFF">height travel</text>
+    <text x="822" y="339" fill="#FFFFFF">: 0.05 m &lt; 0.06 m</text>
+    <text x="991" y="339" text-anchor="end" fill="#FF4500">0.0</text>
+
+    <line x1="714" y1="355" x2="997" y2="355" stroke="#333333" stroke-width="1"/>
+    <text x="714" y="372" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.6" fill="#FF581A">SIMILARITY GAPS 'REQ' CANDIDATES ('OFFER-B')</text>
+    <text x="714" y="389" font-family="'Inter', system-ui, sans-serif" font-size="10.5" fill="#9CA3AF">Auto-filters to failing row only (not whole req).</text>
+  </g>
+</svg>

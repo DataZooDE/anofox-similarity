@@ -52,15 +52,22 @@ string EvalCTEs(const EvalInput &e, const string &fn) {
 	return StringUtil::Format(
 	    "r_raw AS (SELECT CAST(query_id AS VARCHAR) AS query_id, CAST(candidate_id AS VARCHAR) AS candidate_id, %s AS "
 	    "rank_in, %s AS score FROM %s), "
+	    "g_raw AS (SELECT CAST(query_id AS VARCHAR) AS query_id, CAST(candidate_id AS VARCHAR) AS candidate_id, "
+	    "CAST(true_coverage AS DOUBLE) AS t FROM %s), "
 	    "r_dedup AS (SELECT query_id, candidate_id, min(rank_in) AS rank_in, max(score) AS score FROM r_raw GROUP BY ALL), "
-	    "rank_guard AS (SELECT CASE WHEN EXISTS (SELECT 1 FROM r_dedup WHERE rank_in < 1) THEN error('%s: rank must be "
-	    "at least 1') END AS g), "
+	    "rank_guard AS (SELECT CASE "
+	    "WHEN EXISTS (SELECT 1 FROM r_dedup WHERE rank_in < 1) THEN error('%s: rank must be at least 1') "
+	    "WHEN EXISTS (SELECT 1 FROM r_raw WHERE score IS NOT NULL AND NOT isfinite(score)) "
+	    "THEN error('%s: score_col contains non-finite values (NaN or Inf)') "
+	    "WHEN EXISTS (SELECT 1 FROM g_raw WHERE t IS NOT NULL AND NOT isfinite(t)) "
+	    "THEN error('%s: true_coverage contains non-finite values (NaN or Inf)') "
+	    "END AS g), "
 	    "r AS (SELECT query_id, candidate_id, score, row_number() OVER (PARTITION BY query_id ORDER BY %s) AS rank "
-	    "FROM r_dedup, rank_guard WHERE rank_guard.g IS NULL), "
-	    "g AS (SELECT CAST(query_id AS VARCHAR) AS query_id, CAST(candidate_id AS VARCHAR) AS candidate_id, "
-	    "max(CAST(true_coverage AS DOUBLE)) AS t FROM %s GROUP BY ALL)",
+	    "FROM r_dedup CROSS JOIN rank_guard WHERE rank_guard.g IS NULL), "
+	    "g AS (SELECT g_raw.query_id, g_raw.candidate_id, max(g_raw.t) AS t "
+	    "FROM g_raw CROSS JOIN rank_guard WHERE rank_guard.g IS NULL GROUP BY g_raw.query_id, g_raw.candidate_id)",
 	    e.rank_expr.empty() ? "NULL::BIGINT" : e.rank_expr, e.score_expr.empty() ? "NULL::DOUBLE" : e.score_expr,
-	    QuotedIdentifier(e.results), fn, order, QuotedIdentifier(e.gold));
+	    QuotedIdentifier(e.results), QuotedIdentifier(e.gold), fn, fn, fn, order);
 }
 
 //------------------------------------------------------------------------------
@@ -208,10 +215,10 @@ unique_ptr<TableRef> BootstrapBindReplace(ClientContext &context, TableFunctionB
 		throw BinderException("%s: cluster_col must not be NULL", p.fn);
 	}
 	auto cluster = input.inputs[1].GetValue<string>();
-	if (cluster.find('.') != string::npos) {
+	ValidateSQLIdentifierPath(cluster, "cluster_col");
+	if (SplitIdentifierPath(cluster).size() != 1) {
 		throw BinderException("%s: cluster_col must be a column name", p.fn);
 	}
-	ValidateSQLIdentifierPath(cluster, "cluster_col");
 	auto table = p.Positional(input, 0, "metric_table", {cluster});
 	int64_t n = p.Int("n", 1000);
 	int64_t seed = p.Int("seed", 7);
@@ -232,6 +239,9 @@ unique_ptr<TableRef> BootstrapBindReplace(ClientContext &context, TableFunctionB
 		ValidateTableColumns(context, table, metrics, "metrics");
 		for (auto &m : metrics) {
 			ValidateSQLIdentifierPath(m, "metrics");
+			if (SplitIdentifierPath(m).size() != 1) {
+				throw BinderException("%s: metrics entries must be column names", p.fn);
+			}
 			columns += StringUtil::Format(", TRY_CAST(%s AS DOUBLE) AS %s", QuotedIdentifier(m), QuotedIdentifier(m));
 		}
 	} else {
@@ -247,6 +257,8 @@ unique_ptr<TableRef> BootstrapBindReplace(ClientContext &context, TableFunctionB
 		guard AS (
 			SELECT CASE WHEN EXISTS (SELECT 1 FROM wide WHERE __anofox_cluster IS NULL)
 			            THEN error('bootstrap_ci: cluster_col must not be NULL')
+			            WHEN EXISTS (SELECT 1 FROM long WHERE v IS NOT NULL AND NOT isfinite(v))
+			            THEN error('bootstrap_ci: metric values must be finite (no NaN or Inf)')
 			            WHEN (SELECT count(DISTINCT __anofox_cluster) FROM wide) * %lld > 100000000
 			            THEN error('bootstrap_ci: n x clusters must not exceed 10^8') END AS g
 		),
