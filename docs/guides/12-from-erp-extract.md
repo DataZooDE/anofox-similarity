@@ -1,6 +1,8 @@
 # From an ERP Extract
 
-> Export the right SAP or Dynamics 365 tables and turn them into the BOM and movement tables the searches read.
+> **Track 1 — Onboarding & Usage** · [Docs Hub](../README.md) · [Guides](README.md) · [Track 2: ERP BOM Models](../concepts/erp-bom-models.md) · [API Reference](../API_REFERENCE.md)
+
+Export the right SAP or Dynamics 365 tables and turn them into the BOM and movement tables the searches read.
 
 > **Data.** The examples read files from the repository ([`examples/erp_extract/data`](https://github.com/DataZooDE/anofox-similarity/tree/main/examples/erp_extract/data)). Run them from the root of a
 > clone (`git clone https://github.com/DataZooDE/anofox-similarity`), or download those folders and
@@ -196,3 +198,5 @@ FROM find_similar_materials_jaccard('PUMP-65', 5);
 - API: [ERP transformations](../api/05-erp-transformations.md) (every SAP and D365 rule)
 - Depth: the [SAP tutorials](tutorials/sap/README.md) on a large extract
 - [Example](../../examples/erp_extract/README.md): the two scripts with checked numbers
+
+> **Deep dive →** [ERP BOM models](../concepts/erp-bom-models.md) · [Embeddings and fusion](../concepts/embeddings-and-fusion.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#4-tier-7--sap--dynamics-365-erp-ingestion)

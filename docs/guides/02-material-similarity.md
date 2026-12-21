@@ -1,6 +1,8 @@
 # Material Similarity
 
-> Find products with similar bills of materials, and walk the BOM structure.
+> **Track 1 — Onboarding & Usage** · [Docs Hub](../README.md) · [Guides](README.md) · [Track 2: Similarity Measures](../concepts/similarity-measures.md) · [API Reference](../API_REFERENCE.md)
+
+Find products with similar bills of materials, and walk the BOM structure.
 
 > **Data.** The examples read files from the repository ([`test/data/synthetic`](https://github.com/DataZooDE/anofox-similarity/tree/main/test/data/synthetic)). Run them from the root of a
 > clone (`git clone https://github.com/DataZooDE/anofox-similarity`), or download those folders and
@@ -122,8 +124,10 @@ The measures side by side, with Tversky and the weighted forms:
 ## BOM Traversal
 
 The traversal macros read the universal BOM shape: `bom_header(bom_id, parent_material_id)` and
-`bom_component(bom_id, child_material_id, quantity_per)`. The ERP transforms write these tables.
-For this guide, derive them from `bom_items`:
+`bom_component(bom_id, child_material_id, quantity_per)`. Table functions never write tables on
+their own — store the rows returned by `dynamics365_to_bom_*` or `items_to_bom_*` via
+`CREATE TABLE ... AS SELECT` (`sap_to_bom_items` returns flat edges, not `bom_header` /
+`bom_component`). For this guide, derive them from `bom_items`:
 
 ```sql
 CREATE TABLE bom_header AS
@@ -208,3 +212,5 @@ It needs the columns `parent_id` and `child_id`.
 - [Coverage matching](04-coverage-matching.md): quantities and directional matching
 - API: [Similarity scalars](../api/01-similarity-scalars.md), [Material search](../api/02-material-search.md), [BOM traversal](../api/03-bom-traversal.md)
 - [Examples](../../examples/material_similarity)
+
+> **Deep dive →** [Similarity measures](../concepts/similarity-measures.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#2-tier-2--material-search-lifecycle-bom--native-join--nearest-by)

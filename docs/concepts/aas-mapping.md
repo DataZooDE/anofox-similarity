@@ -1,10 +1,9 @@
 # AAS Mapping
 
-> How Asset Administration Shells become property trees, why dictionary keys and not wording
-> decide a match, where bounds and units come from, and how trees and results go back to AAS.
-> For the calls, see [guide 11](../guides/11-aas-first-match.md) and [api/17](../api/17-aas.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 11](../guides/11-aas-first-match.md), [guide 10](../guides/10-aas-profile.md), [guide 14](../guides/14-sql-dialect.md), [api/17](../api/17-aas.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+How Asset Administration Shells become property trees, why dictionary keys and not wording
+decide a match, where bounds and units come from, and how trees and results go back to AAS.
 
 ## What AAS Standardises, and What It Does Not
 

@@ -1,10 +1,9 @@
 # ERP BOM Models
 
-> How SAP and Dynamics 365 store bills of materials, which rules turn their tables into the BOM
-> edges the searches read, and where consumption comes from. For the calls, see
-> [guide 12](../guides/12-from-erp-extract.md) and [api/05](../api/05-erp-transformations.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 12](../guides/12-from-erp-extract.md), [guide 14](../guides/14-sql-dialect.md), [api/05](../api/05-erp-transformations.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+How SAP and Dynamics 365 store bills of materials, which rules turn their tables into the BOM
+edges the searches read, and where consumption comes from.
 
 ## The Target: Edges
 

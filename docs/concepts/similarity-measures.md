@@ -1,10 +1,8 @@
 # Similarity Measures
 
-> What the set and BOM measures compute, how they differ, and which one answers which question.
-> For the calls, see [guide 02](../guides/02-material-similarity.md) and
-> [api/01](../api/01-similarity-scalars.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 02](../guides/02-material-similarity.md), [guide 14](../guides/14-sql-dialect.md), [api/01](../api/01-similarity-scalars.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+What the set and BOM measures compute, how they differ, and which one answers which question.
 
 ## Two Kinds of Question
 

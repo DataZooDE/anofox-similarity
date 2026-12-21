@@ -1,12 +1,9 @@
 # Evaluation and Scale
 
-> What the evaluation metrics measure, why intervals resample clusters, how the auto-accept
-> threshold and the weight fit work, and how MinHash, LSH and clustering trade exactness for
-> speed. For the calls, see [guide 07](../guides/07-evaluation-and-tuning.md),
-> [guide 08](../guides/08-scale-and-dedup.md), [api/15](../api/15-evaluation.md) and
-> [api/16](../api/16-lsh-and-clustering.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 07](../guides/07-evaluation-and-tuning.md), [guide 08](../guides/08-scale-and-dedup.md), [guide 14](../guides/14-sql-dialect.md), [api/15](../api/15-evaluation.md), [api/16](../api/16-lsh-and-clustering.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+What the evaluation metrics measure, why intervals resample clusters, how the auto-accept
+threshold and the weight fit work, and how MinHash, LSH and clustering trade exactness for speed.
 
 ## Two Questions About a Ranking
 

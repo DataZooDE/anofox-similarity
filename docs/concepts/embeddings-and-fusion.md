@@ -1,10 +1,9 @@
 # Embeddings and Fusion
 
-> What the embedding vectors contain, which of them carry meaning, how fusion weighs them, and
-> which distance fits which vector. For the calls, see [api/04](../api/04-embeddings.md) and
-> [api/06](../api/06-infrastructure.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 06](../guides/06-classification-and-review.md), [guide 12](../guides/12-from-erp-extract.md), [guide 14](../guides/14-sql-dialect.md), [api/04](../api/04-embeddings.md), [api/06](../api/06-infrastructure.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+What the embedding vectors contain, which of them carry meaning, how fusion weighs them, and
+which distance fits which vector.
 
 ## Four Vectors per Material
 

@@ -1,10 +1,9 @@
 # Predecessors and Cold Start
 
-> How `infer_predecessors` decides that one material replaced another, and how `cold_start_analogs`
-> picks materials whose history can stand in for a new one. For the calls, see
-> [guide 03](../guides/03-predecessors-and-cold-start.md) and [api/02](../api/02-material-search.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 03](../guides/03-predecessors-and-cold-start.md), [guide 14](../guides/14-sql-dialect.md), [api/02](../api/02-material-search.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+How `infer_predecessors` decides that one material replaced another, and how `cold_start_analogs`
+picks materials whose history can stand in for a new one.
 
 ## Two Questions, One Kind of Evidence
 

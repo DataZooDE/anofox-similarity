@@ -23,15 +23,47 @@ import shutil
 import subprocess
 import sys
 
-# The built shell has the extension linked in. In CI, DUCKDB names a stock DuckDB CLI and
-# ANOFOX_EXTENSION the .duckdb_extension artifact to load into it.
+# The DuckDB 1.5.6 shell built here has the extension linked in; the 2.0 shell does not, so
+# auto-detect the sibling .duckdb_extension when ANOFOX_EXTENSION is unset (matching run_examples.sh).
 DUCKDB = os.environ.get("DUCKDB") or "./build/release/duckdb"
 EXTENSION = os.environ.get("ANOFOX_EXTENSION")
+_extension_resolved = bool(EXTENSION)
+
+
+def resolve_extension(path):
+    global EXTENSION, _extension_resolved
+    if _extension_resolved:
+        return EXTENSION
+    _extension_resolved = True
+    if not os.path.exists(path):
+        return None
+    env = dict(os.environ, DATAZOO_DISABLE_TELEMETRY="1")
+    env.pop("AI_AGENT", None)
+    env.pop("CLAUDECODE", None)
+    try:
+        res = subprocess.run(
+            [path, "-unsigned", "-noheader", "-list", "-c",
+             "SET autoinstall_known_extensions = false; "
+             "SELECT 1 FROM duckdb_functions() WHERE function_name = 'tree_coverage' LIMIT 1;"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        if res.returncode == 0 and res.stdout.strip() == "1":
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    sibling = os.path.abspath(
+        os.path.join(os.path.dirname(path), "extension", "anofox_similarity", "anofox_similarity.duckdb_extension")
+    )
+    if os.path.exists(sibling):
+        EXTENSION = sibling
+    return EXTENSION
 
 
 def shell(path, load=True):
-    if load and EXTENSION:
-        return [path, "-unsigned", "-cmd", f"LOAD '{EXTENSION}'"]
+    if load:
+        ext = resolve_extension(path)
+        if ext:
+            return [path, "-unsigned", "-cmd", f"LOAD '{ext}'"]
     return [path]
 START = "<!-- generated:functions:start -->"
 END = "<!-- generated:functions:end -->"

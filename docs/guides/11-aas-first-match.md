@@ -224,3 +224,5 @@ Keep counts where the offer itself states a quantity (a module with 4 channels, 
 - [AAS API](../api/17-aas.md): every function, the IDTA-02020 mapping, constraints and AASX.
 - [AAS mapping](../concepts/aas-mapping.md): how submodels, keys and units become trees.
 - [Coverage matching](04-coverage-matching.md): the kernel behind `tree_coverage`.
+
+> **Deep dive →** [AAS mapping](../concepts/aas-mapping.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#5-tiers-46-at-a-glance) · [PEG SQL Dialect](../architecture/peg-sql-dialect.md#tier-6--aas-pipelines--capability-search-selectatom-4-table-functions--file-pipelines)

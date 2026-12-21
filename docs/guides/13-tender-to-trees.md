@@ -177,3 +177,5 @@ coverage to rank. [examples/tender_reuse](../../examples/tender_reuse/README.md)
 - [Coverage matching](04-coverage-matching.md): the stages, counts, OR alternatives and the trace
 - [Quantities and specs](05-quantities-and-specs.md): what the parser reads, bounds and tolerances
 - [Classification and review](06-classification-and-review.md): classes for new wordings
+
+> **Deep dive →** [Coverage semantics](../concepts/coverage-semantics.md) · [Quantities and bounds](../concepts/quantities-and-bounds.md)

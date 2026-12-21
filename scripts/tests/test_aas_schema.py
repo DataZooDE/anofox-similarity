@@ -36,6 +36,36 @@ INPUTS = [
 ]
 
 EXTENSION = os.environ.get("ANOFOX_EXTENSION")
+_extension_resolved = bool(EXTENSION)
+
+
+def resolve_extension():
+    """Return the extension path to LOAD (or None if linked into SHELL or unavailable)."""
+    global EXTENSION, _extension_resolved
+    if _extension_resolved:
+        return EXTENSION
+    _extension_resolved = True
+    if not SHELL.exists():
+        return None
+    env = dict(os.environ, DATAZOO_DISABLE_TELEMETRY="1")
+    env.pop("AI_AGENT", None)
+    env.pop("CLAUDECODE", None)
+    try:
+        res = subprocess.run(
+            [str(SHELL), "-unsigned", "-noheader", "-list", "-c",
+             "SET autoinstall_known_extensions = false; "
+             "SELECT 1 FROM duckdb_functions() WHERE function_name = 'tree_coverage' LIMIT 1;"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        if res.returncode == 0 and res.stdout.strip() == "1":
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    sibling = (SHELL.parent / "extension" / "anofox_similarity" / "anofox_similarity.duckdb_extension").resolve()
+    if sibling.exists():
+        EXTENSION = str(sibling)
+    return EXTENSION
+
 
 if os.environ.get("REQUIRE_SHELL") == "1" and not SHELL.exists():
     raise RuntimeError(f"REQUIRE_SHELL=1 but there is no DuckDB shell at {SHELL}")
@@ -48,8 +78,9 @@ def query(sql):
     env.pop("AI_AGENT", None)
     env.pop("CLAUDECODE", None)
     args = [str(SHELL), "-json"]
-    if EXTENSION:
-        args += ["-unsigned", "-cmd", f"LOAD '{EXTENSION}'"]
+    ext = resolve_extension()
+    if ext:
+        args += ["-unsigned", "-cmd", f"LOAD '{ext}'"]
     out = subprocess.run(args + ["-c", sql], cwd=ROOT, capture_output=True, text=True, env=env, check=True)
     return json.loads(out.stdout or "[]")
 

@@ -1,6 +1,8 @@
 # Getting Started
 
-> Build the extension, run a first query and learn the table shapes it expects.
+> **Track 1 — Onboarding & Usage** · [Docs Hub](../README.md) · [Guides](README.md) · [Track 2: Architecture](../architecture/README.md) · [API Reference](../API_REFERENCE.md)
+
+Build the extension, run a first query and learn the table shapes it expects.
 
 **Use this guide to:**
 - Build and load anofox-similarity in DuckDB
@@ -121,7 +123,8 @@ Notes:
     `SELECT parent_id, child_id, qty AS quantity FROM sap_to_bom_items(...) WHERE client = '100'`.
   - Dynamics 365: `dynamics365_to_bom_header` and `dynamics365_to_bom_component` return the
     universal BOM shape. Store both as tables, keep one `company`, then flatten them with
-    `bom_to_items(...)` ([ERP transformations](../api/05-erp-transformations.md)).
+    `bom_to_items(...)` ([guide 12](12-from-erp-extract.md), [ERP transformations](../api/05-erp-transformations.md),
+    [ERP BOM models](../concepts/erp-bom-models.md)).
   Pick one SAP client or D365 company first; the searches do not see these columns.
 
 ## Argument Binding
@@ -209,8 +212,12 @@ environment variable for a complete opt-out.
 
 ## Next Steps
 
+- [From an ERP extract](12-from-erp-extract.md): SAP and Dynamics 365 extracts to `bom_items` and movements
 - [Material similarity](02-material-similarity.md): Jaccard, WL kernel and BOM traversal
 - [Predecessors and cold start](03-predecessors-and-cold-start.md): use movement history
 - [Coverage matching](04-coverage-matching.md): match requests against past solutions
 - [Conventions](../api/00-conventions.md): naming, argument binding, NULL handling
 - [Examples](../../examples/material_similarity): runnable SQL scripts
+- [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md): opt-in composable PEG syntax
+
+> **Deep dive →** [Architecture Hub](../architecture/README.md) · [DuckDB 1.5.6 / 2.0 Compatibility](../architecture/duckdb-compatibility.md)

@@ -150,3 +150,5 @@ connection, which has not loaded the extension.
 - [Scale and deduplication](08-scale-and-dedup.md): the LSH index this pipeline builds
 - [Classification and review](06-classification-and-review.md): the class decisions
 - API: [Infrastructure](../api/06-infrastructure.md)
+
+> **Deep dive →** [DuckDB 1.5.6 / 2.0 Compatibility](../architecture/duckdb-compatibility.md) · [Evaluation and scale](../concepts/evaluation-and-scale.md)

@@ -337,3 +337,5 @@ to 0.1 s. Rebuild the index when the archive or the vocabulary changes. Pass the
 - [Evaluation and tuning](07-evaluation-and-tuning.md): measure the ranking
 - API: [Covering search](../api/10-covering-search.md), [Property trees](../api/12-property-trees.md), [Coverage kernel](../api/13-coverage-kernel.md)
 - [Examples](../../examples/coverage_matching)
+
+> **Deep dive →** [Coverage semantics](../concepts/coverage-semantics.md) · [SQL dialect (DuckDB 2.0+)](14-sql-dialect.md#3-tier-3--tree-ingestion-coverage--failing-gaps)

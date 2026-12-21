@@ -1,11 +1,9 @@
 # Classification and Calibration
 
-> How items get classes from your vectors, what the probabilities and the margin mean, why raw
-> cosines need a floor, and why a review of a few wordings fixes most of an archive. For the
-> calls, see [guide 06](../guides/06-classification-and-review.md) and
-> [api/14](../api/14-classification-and-review.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 06](../guides/06-classification-and-review.md), [guide 14](../guides/14-sql-dialect.md), [api/14](../api/14-classification-and-review.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+How items get classes from your vectors, what the probabilities and the margin mean, why raw
+cosines need a floor, and why a review of a few wordings fixes most of an archive.
 
 ## Classes Are a Distribution
 

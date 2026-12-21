@@ -1,10 +1,9 @@
 # Coverage Semantics
 
-> What `tree_coverage` measures, which rules produce the number, and why the defaults are set as
-> they are. For the calls, see [guide 04](../guides/04-coverage-matching.md) and
-> [api/13](../api/13-coverage-kernel.md).
+> **Track 2 — Algorithms & Architecture** · [Docs Hub](../README.md) · [Concepts](README.md) · [Architecture](../architecture/README.md) · **See in practice →** [guide 04](../guides/04-coverage-matching.md), [guide 13](../guides/13-tender-to-trees.md), [guide 14](../guides/14-sql-dialect.md), [api/13](../api/13-coverage-kernel.md)
 
-[Concepts](README.md) · [Guides](../guides/README.md) · [API reference](../API_REFERENCE.md)
+What `tree_coverage` measures, which rules produce the number, and why the defaults are set as
+they are.
 
 ## Coverage Is Directional
 

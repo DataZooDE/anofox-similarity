@@ -1,0 +1,552 @@
+# name: test/sql/peg_dialect/similarity_coverage_trees.test
+# description: Tier 3 coverage matching & property trees (all 9 functions + JSON loading
+#              with AS NODES / AS ATTRIBUTES / AS RAW, SIMILARITY GAPS auto-filter vs
+#              FULL TRACE, UNITS tbl wrapping, hybrid COVER / SIMILARITY COVER aliases,
+#              SQL audit mode), plus German/English automotive seating tender E2E parity.
+# group: [peg_dialect]
+
+require anofox_similarity
+
+statement ok
+SET active_grammar_extensions = ['similarity'];
+
+# ============================================================================
+# Setup: Automotive seating tender (German/English mini fixture + real JSON)
+# ============================================================================
+
+statement ok
+CREATE TABLE tree_nodes AS
+SELECT * FROM read_csv_auto('test/data/coverage/mini/tree_nodes.csv');
+
+statement ok
+CREATE TABLE tree_attributes AS
+SELECT * FROM read_csv_auto('test/data/coverage/mini/tree_attributes.csv');
+
+statement ok
+CREATE TABLE feature_multiset AS
+SELECT * FROM read_csv_auto('test/data/coverage/mini/feature_multiset.csv');
+
+statement ok
+CREATE TABLE vocabulary_overrides AS
+SELECT wording, source, class_id FROM read_csv_auto('test/data/coverage/mini/vocabulary.csv');
+
+statement ok
+CREATE TABLE seat_index AS
+SELECT * FROM minhash_index(feature_table := 'feature_multiset', num_hashes := 64);
+
+statement ok
+CREATE TABLE seat_bands AS
+SELECT * FROM minhash_bands('seat_index');
+
+statement ok
+CREATE TABLE seat_queries AS
+SELECT 'S2' AS query_id, feature_id, weight
+FROM feature_multiset WHERE entity_id = 'S2';
+
+statement ok
+CREATE TABLE seat_class_index AS
+SELECT * FROM tree_class_multiset('tree_nodes', overrides_table := 'vocabulary_overrides');
+
+statement ok
+CREATE TABLE json_specs AS
+SELECT parse_filename(filename) AS file_name, content
+FROM read_text('test/data/coverage/requests_json/R0[1-3].json');
+
+statement ok
+CREATE TABLE seating_units (symbol VARCHAR, unit_id VARCHAR);
+
+statement ok
+INSERT INTO seating_units VALUES ('mm', '0173-1#05-AAA001#001'), ('N', '0173-1#05-AAA002#001');
+
+# Separate request/candidate tables mirroring multi-table tender vs archive layout
+statement ok
+CREATE TABLE tender_nodes AS SELECT * FROM tree_nodes WHERE tree_id IN ('Q1', 'Q2', 'Q3');
+
+statement ok
+CREATE TABLE tender_attrs AS SELECT * FROM tree_attributes WHERE tree_id IN ('Q1', 'Q2', 'Q3');
+
+statement ok
+CREATE TABLE offer_nodes AS SELECT * FROM tree_nodes WHERE tree_id NOT IN ('Q1', 'Q2', 'Q3');
+
+statement ok
+CREATE TABLE offer_attrs AS SELECT * FROM tree_attributes WHERE tree_id NOT IN ('Q1', 'Q2', 'Q3');
+
+# ============================================================================
+# SQL audit mode checks (including smart lowering #1: GAPS filter)
+# ============================================================================
+
+query T
+SELECT sql LIKE '%find_covering_entities%' AND sql LIKE '%tversky%'
+FROM (COVER SQL ENTITY 'S1' IN feature_multiset USING TVERSKY (ALPHA 1.0, BETA 0.25) TOP 3);
+----
+true
+
+query T
+SELECT sql LIKE '%find_covering_entities_for%'
+FROM (SIMILARITY COVER SQL FEATURES MAP {'seat_heating': 2, 'massage': 4} IN feature_multiset TOP 3);
+----
+true
+
+query T
+SELECT sql LIKE '%tree_coverage_trace%' AND sql LIKE '%is_gap%' AND sql LIKE '%value_score IS DISTINCT FROM 1%'
+FROM (SIMILARITY GAPS SQL 'Q1' FROM tender_nodes (ATTRS tender_attrs) AGAINST offer_nodes (ATTRS offer_attrs) CANDIDATES ('S2'));
+----
+true
+
+query T
+SELECT sql LIKE '%tree_coverage_trace%' AND sql NOT LIKE '%is_gap AND%'
+FROM (SIMILARITY GAPS SQL 'Q1' FROM tender_nodes (ATTRS tender_attrs) AGAINST offer_nodes (ATTRS offer_attrs) CANDIDATES ('S2') FULL TRACE);
+----
+true
+
+query T
+SELECT sql LIKE '%tree_from_json%' AND sql LIKE '%list(u)%' AND sql LIKE '%EXCLUDE (attributes)%'
+FROM (SIMILARITY TREES SQL FROM JSON json_specs.content LANG 'de' UNITS seating_units AS NODES);
+----
+true
+
+# ============================================================================
+# Covering search: ENTITY, FEATURES, LSH (both short COVER and SIMILARITY COVER)
+# ============================================================================
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        COVER ENTITY 'S1' IN feature_multiset (entity_id, feature_id, WEIGHT weight) USING CONTAINMENT TOP 3
+        EXCEPT
+        SELECT * FROM find_covering_entities('S1', 3, feature_table := 'feature_multiset', entity_col := 'entity_id', feature_col := 'feature_id', weight_col := 'weight', mode := 'containment')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY COVER ENTITY 'S1' IN feature_multiset (entity_id, feature_id, UNWEIGHTED) USING JACCARD TOP 3
+        EXCEPT
+        SELECT * FROM find_covering_entities('S1', 3, feature_table := 'feature_multiset', entity_col := 'entity_id', feature_col := 'feature_id', weight_col := NULL, mode := 'jaccard')
+    ));
+----
+0	0
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        COVER FEATURES MAP {'seat_heating': 2, 'massage': 4, 'headrest_powered': 1, 'memory_module': 1}
+              IN feature_multiset USING CONTAINMENT TOP 3
+        EXCEPT
+        SELECT * FROM find_covering_entities_for(MAP {'seat_heating': 2, 'massage': 4, 'headrest_powered': 1, 'memory_module': 1}, 3, feature_table := 'feature_multiset', mode := 'containment')
+    )),
+    (SELECT count(*) FROM (
+        COVER FEATURES MAP {'seat_heating': 2, 'massage': 4}
+              IN feature_multiset USING TVERSKY (ALPHA 1.0, BETA 0.25) TOP 3
+        EXCEPT
+        SELECT * FROM find_covering_entities_for(MAP {'seat_heating': 2, 'massage': 4}, 3, feature_table := 'feature_multiset', mode := 'tversky', alpha := 1.0, beta := 0.25)
+    ));
+----
+0	0
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        COVER FROM seat_queries IN INDEX seat_index (BANDS seat_bands) USING LSH JACCARD (THRESHOLD 0.5) TOP 5
+        EXCEPT
+        SELECT * FROM find_covering_entities_lsh('seat_queries', 'seat_index', k := 5, mode := 'jaccard', threshold := 0.5, bands_table := 'seat_bands')
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY COVER FROM seat_queries IN INDEX seat_index USING LSH CONTAINMENT (THRESHOLD 0.5) TOP 5
+        EXCEPT
+        SELECT * FROM find_covering_entities_lsh('seat_queries', 'seat_index', k := 5, mode := 'containment', threshold := 0.5)
+    ));
+----
+0	0
+
+# ============================================================================
+# E2E Automotive Seating Tender (German/English Q1-Q3 vs S1-S6 + OR variants M1-M5)
+# ============================================================================
+
+# Exact parity: COVER TREES vs tree_coverage (with CANDIDATES and with INDEX + OVERRIDES)
+query TRRIII
+SELECT candidate_id, coverage, round(stage1_score, 5), rank, n_requirements, n_gaps
+FROM (
+    COVER TREES 'Q1'
+    FROM tender_nodes (ATTRS tender_attrs)
+    AGAINST offer_nodes (ATTRS offer_attrs)
+    CANDIDATES ('S1', 'S2', 'S3', 'S4', 'S5', 'S6')
+    WITH (mu := 0.0)
+)
+ORDER BY rank;
+----
+S1	1.0	1.00889	1	4	0
+S6	1.0	1.00667	2	4	0
+S3	0.625	0.63125	3	4	2
+S2	0.5	1.01	4	4	2
+S4	0.125	0.25167	5	4	4
+S5	0.0	0.12611	6	4	4
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY COVER TREES ('Q1', 'Q2')
+        FROM tender_nodes (ATTRS tender_attrs)
+        AGAINST offer_nodes (ATTRS offer_attrs, INDEX seat_class_index)
+        OVERRIDES vocabulary_overrides
+        TOP 4
+        WITH (mu := 0.0)
+        EXCEPT
+        SELECT * FROM tree_coverage(['Q1', 'Q2'], k := 4,
+            nodes_table := 'tender_nodes', attrs_table := 'tender_attrs',
+            candidate_nodes_table := 'offer_nodes', candidate_attrs_table := 'offer_attrs',
+            overrides_table := 'vocabulary_overrides', candidate_multiset_table := 'seat_class_index',
+            mu := 0.0)
+    )),
+    (SELECT count(*) FROM (
+        COVER TREES 'Q2'
+        FROM tender_nodes
+        AGAINST offer_nodes
+        CANDIDATES ('M1')
+        USING RECALL TOP 1
+        EXCEPT
+        SELECT * FROM coverage_recall('Q2', candidates := ['M1'], k := 1,
+            nodes_table := 'tender_nodes', candidate_nodes_table := 'offer_nodes')
+    ));
+----
+0	0
+
+# NO ATTRS clause + USING KERNEL / TRACE / GAPS
+query I
+SELECT count(*)
+FROM (
+    COVER TREES 'Q3'
+    FROM tender_nodes (NO ATTRS)
+    AGAINST offer_nodes (NO ATTRS)
+    CANDIDATES ('S4', 'S6')
+    USING KERNEL
+);
+----
+2
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        COVER TREES 'Q1'
+        FROM tender_nodes (ATTRS tender_attrs)
+        AGAINST offer_nodes (ATTRS offer_attrs)
+        CANDIDATES ('S2')
+        USING TRACE
+        WITH (mu := 0.0)
+        EXCEPT
+        SELECT * FROM tree_coverage_trace('Q1', candidates := ['S2'],
+            nodes_table := 'tender_nodes', attrs_table := 'tender_attrs',
+            candidate_nodes_table := 'offer_nodes', candidate_attrs_table := 'offer_attrs',
+            mu := 0.0)
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY GAPS 'Q1'
+        FROM tender_nodes (ATTRS tender_attrs)
+        AGAINST offer_nodes (ATTRS offer_attrs)
+        CANDIDATES ('S2')
+        WITH (mu := 0.0)
+        FULL TRACE
+        EXCEPT
+        SELECT * FROM tree_coverage_trace('Q1', candidates := ['S2'],
+            nodes_table := 'tender_nodes', attrs_table := 'tender_attrs',
+            candidate_nodes_table := 'offer_nodes', candidate_attrs_table := 'offer_attrs',
+            mu := 0.0)
+    ));
+----
+0	0
+
+# Smart lowering #1: SIMILARITY GAPS (and COVER ... USING GAPS) auto-filters failing attributes only!
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY GAPS 'Q1'
+        FROM tender_nodes (ATTRS tender_attrs)
+        AGAINST offer_nodes (ATTRS offer_attrs)
+        CANDIDATES ('S2')
+        WITH (mu := 0.0)
+        EXCEPT
+        SELECT * FROM tree_coverage_trace('Q1', candidates := ['S2'],
+            nodes_table := 'tender_nodes', attrs_table := 'tender_attrs',
+            candidate_nodes_table := 'offer_nodes', candidate_attrs_table := 'offer_attrs',
+            mu := 0.0)
+        WHERE is_gap AND (value_score IS DISTINCT FROM 1 OR count_available < count_needed)
+    )),
+    (SELECT count(*) FROM (
+        COVER TREES 'Q1'
+        FROM tender_nodes (ATTRS tender_attrs)
+        AGAINST offer_nodes (ATTRS offer_attrs)
+        CANDIDATES ('S2')
+        USING GAPS
+        WITH (mu := 0.0)
+        EXCEPT
+        SELECT * FROM tree_coverage_trace('Q1', candidates := ['S2'],
+            nodes_table := 'tender_nodes', attrs_table := 'tender_attrs',
+            candidate_nodes_table := 'offer_nodes', candidate_attrs_table := 'offer_attrs',
+            mu := 0.0)
+        WHERE is_gap AND (value_score IS DISTINCT FROM 1 OR count_available < count_needed)
+    ));
+----
+0	0
+
+# Confirm filtered gap count is strictly smaller than full trace (memory_module passed on S2!)
+query T
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY GAPS 'Q1'
+        FROM tender_nodes (ATTRS tender_attrs)
+        AGAINST offer_nodes (ATTRS offer_attrs)
+        CANDIDATES ('S2')
+        WITH (mu := 0.0)
+    ))
+    <
+    (SELECT count(*) FROM (
+        SIMILARITY GAPS 'Q1'
+        FROM tender_nodes (ATTRS tender_attrs)
+        AGAINST offer_nodes (ATTRS offer_attrs)
+        CANDIDATES ('S2')
+        WITH (mu := 0.0)
+        FULL TRACE
+    ));
+----
+true
+
+# Exact failing rows on Q1 vs S2 (passing Q1.4 ways is excluded!)
+query TT
+SELECT req_node_id, attr_name
+FROM (
+    SIMILARITY GAPS 'Q1'
+    FROM tender_nodes (ATTRS tender_attrs)
+    AGAINST offer_nodes (ATTRS offer_attrs)
+    CANDIDATES ('S2')
+    WITH (mu := 0.0)
+)
+ORDER BY req_node_id, attr_name;
+----
+Q1.1	current draw
+Q1.1	time to 37 °C
+Q1.3	height travel
+
+# Regression: COVER TREES ... USING GAPS FULL TRACE returns trace schema (not tree_coverage)
+query I
+SELECT count(*) FROM (
+    COVER TREES 'Q1'
+    FROM tender_nodes (ATTRS tender_attrs)
+    AGAINST offer_nodes (ATTRS offer_attrs)
+    CANDIDATES ('S2')
+    USING GAPS
+    WITH (mu := 0.0)
+    FULL TRACE
+) WHERE req_node_id = 'Q1.4';
+----
+1
+
+# Validation errors: invalid USING on GAPS, unsupported clauses on RECALL, FROM (INDEX ...), duplicate INDEX
+statement error
+SIMILARITY GAPS 'Q1' FROM tender_nodes (ATTRS tender_attrs) AGAINST offer_nodes (ATTRS offer_attrs) USING RECALL;
+----
+<REGEX>:.*(RECALL|USING|not supported|Parser Error).*
+
+statement error
+COVER TREES 'Q1' FROM tender_nodes (ATTRS tender_attrs) AGAINST offer_nodes (ATTRS offer_attrs) HIERARCHY class_hier (CREDIT 0.5) USING RECALL;
+----
+<REGEX>:.*(RECALL|HIERARCHY|not supported|Parser Error).*
+
+statement error
+COVER TREES 'Q1' FROM tender_nodes (ATTRS tender_attrs, INDEX seat_class_index) AGAINST offer_nodes (ATTRS offer_attrs);
+----
+<REGEX>:.*(INDEX|FROM|not supported|Parser Error).*
+
+statement error
+COVER TREES 'Q1' FROM tender_nodes (ATTRS tender_attrs) AGAINST offer_nodes (ATTRS offer_attrs, INDEX seat_class_index) INDEX seat_class_index;
+----
+<REGEX>:.*(INDEX|duplicate|Duplicate|Parser Error).*
+
+# ============================================================================
+# Smart lowering #3: SIMILARITY TREES FROM JSON (table.col & glob) + AS NODES / AS ATTRIBUTES / AS RAW
+# ============================================================================
+
+statement ok
+CREATE TABLE json_nodes AS
+SIMILARITY TREES FROM JSON json_specs.content LANG 'de' UNITS seating_units AS NODES;
+
+statement ok
+CREATE TABLE json_attrs AS
+SIMILARITY TREES FROM JSON json_specs.content LANG 'de' UNITS seating_units AS ATTRIBUTES;
+
+# Glob form: load R0[1-3].json directly without a staging table and match against full programme archive
+statement ok
+CREATE TABLE glob_nodes_0 AS
+SIMILARITY TREES FROM JSON 'test/data/coverage/requests_json/R0[1-3].json' LANG 'de' AS NODES;
+
+statement ok
+CREATE TABLE glob_attrs AS
+SIMILARITY TREES FROM JSON 'test/data/coverage/requests_json/R0[1-3].json' LANG 'de' AS ATTRIBUTES;
+
+statement ok
+CREATE TABLE glob_nodes AS
+SELECT j.* EXCLUDE (class_id), g.class_id
+FROM glob_nodes_0 j
+LEFT JOIN read_csv_auto('test/data/coverage/gold_item_class.csv.gz') g USING (tree_id, node_id);
+
+statement ok
+CREATE TABLE full_prog_nodes AS SELECT * FROM read_csv_auto('test/data/coverage/programme_nodes.csv.gz');
+
+statement ok
+CREATE TABLE full_prog_attrs AS SELECT * FROM read_csv_auto('test/data/coverage/programme_attributes.csv.gz');
+
+statement ok
+CREATE TABLE full_vocab AS SELECT wording, source, class_id FROM read_csv_auto('test/data/coverage/gold_vocabulary.csv.gz');
+
+statement ok
+CREATE TABLE cat_templates AS SELECT * FROM read_csv_auto('test/data/coverage/catalogue_attributes.csv.gz');
+
+statement ok
+CREATE TABLE compat_rules AS SELECT * FROM read_csv_auto('test/data/coverage/compatibility_rules.csv.gz');
+
+# E2E: JSON glob -> COVER TREES with OVERRIDES, CATALOGUE, RULES
+query TTR
+SELECT query_id, candidate_id, round(coverage, 3)
+FROM (
+    COVER TREES ('R01', 'R02', 'R03')
+    FROM glob_nodes (ATTRS glob_attrs)
+    AGAINST full_prog_nodes (ATTRS full_prog_attrs)
+    OVERRIDES full_vocab
+    CATALOGUE cat_templates
+    RULES compat_rules
+    TOP 5
+)
+WHERE rank = 1
+ORDER BY query_id;
+----
+R01	P004	0.556
+R02	P229	0.759
+R03	P014	1.0
+
+# E2E: HIERARCHY (CREDIT 0.5) & LABELS SOFT on seating classes
+statement ok
+CREATE TABLE seat_hier AS SELECT * FROM (VALUES
+    ('seat_heating', 'thermal_comfort'),
+    ('seat_ventilation', 'thermal_comfort')
+) t(class_id, parent_class_id);
+
+statement ok
+CREATE TABLE hier_nodes AS SELECT * FROM (VALUES
+    ('HQ', 'HQ', NULL, 'item', 'AND', 'heating', 'seat_heating', 1.0),
+    ('HO', 'HO', NULL, 'item', 'AND', 'thermal comfort', 'thermal_comfort', 1.0)
+) t(tree_id, node_id, parent_id, node_kind, edge_type, label, class_id, count);
+
+statement ok
+CREATE TABLE hier_unlabelled AS SELECT * REPLACE (NULL::VARCHAR AS class_id) FROM hier_nodes;
+
+statement ok
+CREATE TABLE hier_labels AS SELECT * FROM (VALUES
+    ('HQ', 'HQ', 'seat_heating', 1.0::DOUBLE),
+    ('HO', 'HO', 'seat_heating', 0.36::DOUBLE),
+    ('HO', 'HO', 'thermal_comfort', 0.64::DOUBLE)
+) t(tree_id, node_id, class_id, p);
+
+query RR
+SELECT
+    (SELECT round(coverage, 4) FROM (
+        COVER TREES 'HQ' FROM hier_nodes (NO ATTRS) AGAINST hier_nodes (NO ATTRS)
+        CANDIDATES ('HO') HIERARCHY seat_hier (CREDIT 0.5) WITH (labels := 'hard')
+    )),
+    (SELECT round(coverage, 4) FROM (
+        COVER TREES 'HQ' FROM hier_unlabelled (NO ATTRS) AGAINST hier_unlabelled (NO ATTRS)
+        CANDIDATES ('HO') LABELS hier_labels SOFT HIERARCHY seat_hier (CREDIT 0.5)
+    ));
+----
+0.5	1.0
+
+# Joint OR variants: M1 must satisfy Q2 via one configuration
+query I
+SELECT count(*) FROM (
+    COVER TREES 'Q2'
+    FROM tender_nodes (ATTRS tender_attrs)
+    AGAINST offer_nodes (ATTRS offer_attrs)
+    CANDIDATES ('M1')
+    WITH (mu := 0.0, alternatives := 'joint')
+) WHERE coverage = 1.0 AND n_gaps = 0;
+----
+1
+
+query I
+SELECT count(*) FROM (
+    SIMILARITY TREES FROM JSON json_specs.content LANG 'de' UNITS seating_units AS RAW
+);
+----
+3
+
+query II
+SELECT count(DISTINCT tree_id),
+       (SELECT count(*) FROM (SIMILARITY TREES VALIDATE json_nodes (ATTRS json_attrs)) WHERE severity = 'error')
+FROM json_nodes;
+----
+3	0
+
+# Exact parity of AS NODES / AS ATTRIBUTES against manual unnest(tree_from_json(...))
+statement ok
+CREATE TABLE ref_raw AS
+SELECT unnest(tree_from_json(content, NULL, 'de', (SELECT list(u) FROM seating_units u))) AS n
+FROM json_specs;
+
+query II
+SELECT
+    (SELECT count(*) FROM (
+        SELECT * FROM json_nodes
+        EXCEPT
+        SELECT n.* EXCLUDE (attributes) FROM ref_raw
+    )),
+    (SELECT count(*) FROM (
+        SELECT * FROM json_attrs
+        EXCEPT
+        SELECT unnest(n.attributes, recursive := true) FROM ref_raw
+    ));
+----
+0	0
+
+# ============================================================================
+# Property tree inspection: VALIDATE, ANCHORS, MULTISET
+# ============================================================================
+
+query III
+SELECT
+    (SELECT count(*) FROM (
+        SIMILARITY TREES VALIDATE tree_nodes (ATTRS tree_attributes) FOR ('Q1', 'S1')
+        EXCEPT
+        SELECT * FROM validate_trees('tree_nodes', 'tree_attributes', tree_ids := ['Q1', 'S1'])
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY TREES ANCHORS tree_nodes (ATTRS tree_attributes) FOR ('M1')
+        EXCEPT
+        SELECT * FROM tree_anchors('tree_nodes', 'tree_attributes', tree_ids := ['M1'])
+    )),
+    (SELECT count(*) FROM (
+        SIMILARITY TREES MULTISET tree_nodes FOR ('Q1', 'S1', 'M1')
+        EXCEPT
+        SELECT * FROM tree_class_multiset('tree_nodes', tree_ids := ['Q1', 'S1', 'M1'])
+    ));
+----
+0	0	0
+
+# OR-variant group M1 has 3 alternatives yielding effective_count = 1 each (not summed across OR)
+query I
+SELECT count(*) FROM (
+    SIMILARITY TREES ANCHORS tree_nodes FOR ('M1')
+) WHERE class_id = 'seat_track' AND effective_count = 1.0;
+----
+3
+
+# Composable inside WITH CTE across COVER TREES + GAPS
+query TRI
+WITH ranked AS (
+    COVER TREES 'Q2'
+    FROM tender_nodes (ATTRS tender_attrs)
+    AGAINST offer_nodes (ATTRS offer_attrs)
+    CANDIDATES ('S1', 'S5', 'M1')
+    WITH (mu := 0.0)
+)
+SELECT candidate_id, round(coverage, 4), n_gaps
+FROM ranked
+ORDER BY rank;
+----
+M1	1.0	0
+S1	1.0	0
+S5	0.6167	1
