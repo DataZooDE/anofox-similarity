@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="532" viewBox="0 0 1040 532" role="img" aria-labelledby="ao-title ao-desc">
-  <title id="ao-title">anofox-similarity Architecture Overview</title>
-  <desc id="ao-desc">Two SQL entry surfaces (DuckDB 2.0 composable PEG GrammarExtension with subordinate DialectExtension alias, lowering strictly to 93 standard SQL functions) funneling into the 7-tier engine to produce ranked matches, gap explanations, AAS/review JSON, and SQL audit strings.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="444" viewBox="0 0 1040 444" role="img" aria-labelledby="ao-title ao-desc">
+  <title id="ao-title">anofox-similarity Architecture</title>
+  <desc id="ao-desc">Four-column architecture: ERP/BOMs, AAS/AASX, tenders/specs, and vectors/rules flow through the optional DuckDB 2.0 Similarity SQL dialect or standard SQL functions and macros into five core capability areas producing ranked matches, gap explanations, clusters/metrics, and AAS/review queues.</desc>
 
   <defs>
     <marker id="ao-arrow-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
@@ -12,253 +12,183 @@
     <marker id="ao-arrow-white" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 0 1 L 9 5 L 0 9 Z" fill="#FFFFFF"/>
     </marker>
-    <marker id="ao-arrow-yellow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 0 1 L 9 5 L 0 9 Z" fill="#FFFF00"/>
-    </marker>
     <pattern id="ao-grid" width="32" height="32" patternUnits="userSpaceOnUse">
       <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#181818" stroke-width="1"/>
     </pattern>
   </defs>
 
   <!-- Canvas background (anofox.com Void Black) -->
-  <rect x="0" y="0" width="1040" height="532" fill="#0A0A0A"/>
-  <rect x="0" y="0" width="1040" height="532" fill="url(#ao-grid)"/>
-  <rect x="1" y="1" width="1038" height="530" fill="none" stroke="#333333" stroke-width="2"/>
+  <rect x="0" y="0" width="1040" height="444" fill="#0A0A0A"/>
+  <rect x="0" y="0" width="1040" height="444" fill="url(#ao-grid)"/>
+  <rect x="1" y="1" width="1038" height="442" fill="none" stroke="#333333" stroke-width="2"/>
 
   <!-- Top Header Bar -->
-  <rect x="1" y="1" width="1038" height="56" fill="#111111"/>
-  <line x1="0" y1="57" x2="1040" y2="57" stroke="#FF4500" stroke-width="2"/>
+  <rect x="1" y="1" width="1038" height="54" fill="#111111"/>
+  <line x1="0" y1="55" x2="1040" y2="55" stroke="#FF4500" stroke-width="2"/>
 
   <!-- Geometric Fox Logo -->
-  <g transform="translate(24, 15) scale(1.12)">
+  <g transform="translate(24, 14) scale(1.12)">
     <path fill="#FF4500" fill-rule="evenodd" clip-rule="evenodd" d="M12 22L4 16L3 3L9 9L12 6L15 9L21 3L20 16L12 22ZM8 12H10V14H8V12ZM14 12H16V14H14V12Z"/>
   </g>
-  <text x="64" y="34" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" fill="#FFFFFF" letter-spacing="0.02em">ANOFOX<tspan fill="#FF4500">-</tspan>SIMILARITY</text>
-  <text x="278" y="34" font-family="'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" fill="#9CA3AF">// ARCHITECTURE &amp; 7-TIER FUNCTION SURFACE</text>
+  <text x="64" y="33" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" fill="#FFFFFF" letter-spacing="0.02em">ANOFOX<tspan fill="#FF4500">-</tspan>SIMILARITY</text>
+  <text x="278" y="33" font-family="'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" fill="#9CA3AF">// ARCHITECTURE</text>
 
-  <!-- Header Badges -->
-  <rect x="748" y="17" width="128" height="24" fill="#0A0A0A" stroke="#87CEEB" stroke-width="1"/>
-  <text x="812" y="33" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700" fill="#87CEEB">DUCKDB 1.5.6 | 2.0.1</text>
-  <rect x="886" y="17" width="130" height="24" fill="#0A0A0A" stroke="#FF4500" stroke-width="1"/>
-  <text x="951" y="33" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700" fill="#FF4500">93 SQL FUNCTIONS</text>
+  <!-- Single Header Pill -->
+  <rect x="886" y="16" width="126" height="24" fill="#0A0A0A" stroke="#87CEEB" stroke-width="1"/>
+  <text x="949" y="32" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700" fill="#87CEEB">DUCKDB 1.5 &amp; 2.0</text>
 
   <!-- Column Headers -->
   <g font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.1em" fill="#9CA3AF">
-    <text x="28" y="84">01 / INPUTS</text>
-    <text x="228" y="84">02 / SQL ENTRY (LOWERING)</text>
-    <text x="488" y="84">03 / ENGINE (7 TIERS)</text>
-    <text x="826" y="84">04 / OUTPUTS</text>
+    <text x="28" y="82">01 / INPUTS</text>
+    <text x="232" y="82">02 / SQL ENTRY</text>
+    <text x="482" y="82">03 / ENGINE</text>
+    <text x="822" y="82">04 / OUTPUTS</text>
   </g>
-  <line x1="28" y1="92" x2="194" y2="92" stroke="#333333" stroke-width="1"/>
-  <line x1="228" y1="92" x2="448" y2="92" stroke="#333333" stroke-width="1"/>
-  <line x1="488" y1="92" x2="782" y2="92" stroke="#333333" stroke-width="1"/>
-  <line x1="826" y1="92" x2="1009" y2="92" stroke="#333333" stroke-width="1"/>
+  <line x1="28" y1="90" x2="198" y2="90" stroke="#333333" stroke-width="1"/>
+  <line x1="232" y1="90" x2="444" y2="90" stroke="#333333" stroke-width="1"/>
+  <line x1="482" y1="90" x2="784" y2="90" stroke="#333333" stroke-width="1"/>
+  <line x1="822" y1="90" x2="1012" y2="90" stroke="#333333" stroke-width="1"/>
 
-  <!-- ==================== COLUMN 1: INPUTS (x=28, w=166, shadow end=197) ==================== -->
-  <!-- SAP / D365 ERP -->
-  <rect x="31" y="114" width="166" height="72" fill="#222222"/>
-  <rect x="28" y="111" width="166" height="72" fill="#111111" stroke="#333333" stroke-width="1.5"/>
-  <rect x="28" y="111" width="4" height="72" fill="#87CEEB"/>
-  <text x="42" y="135" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">SAP &amp; D365 ERP</text>
-  <text x="42" y="153" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">MAST, STKO, STPO, STAS</text>
-  <text x="42" y="169" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">MARA, MAKT, MSEG, BOM</text>
+  <!-- ==================== COLUMN 1: INPUTS (x=28, w=170, h=62) ==================== -->
+  <!-- ERP & BOMs -->
+  <rect x="31" y="115" width="170" height="62" fill="#222222"/>
+  <rect x="28" y="112" width="170" height="62" fill="#111111" stroke="#333333" stroke-width="1.5"/>
+  <rect x="28" y="112" width="4" height="62" fill="#87CEEB"/>
+  <text x="44" y="138" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">ERP &amp; BOMs</text>
+  <text x="44" y="156" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">SAP, D365, BOM tables</text>
 
   <!-- AAS / AASX -->
-  <rect x="31" y="202" width="166" height="72" fill="#222222"/>
-  <rect x="28" y="199" width="166" height="72" fill="#111111" stroke="#333333" stroke-width="1.5"/>
-  <rect x="28" y="199" width="4" height="72" fill="#87CEEB"/>
-  <text x="42" y="223" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">AAS / AASX</text>
-  <text x="42" y="241" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">IDTA 02006 / 02003 / 02020</text>
-  <text x="42" y="257" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">JSON, XML, ZIP + ECLASS</text>
+  <rect x="31" y="195" width="170" height="62" fill="#222222"/>
+  <rect x="28" y="192" width="170" height="62" fill="#111111" stroke="#333333" stroke-width="1.5"/>
+  <rect x="28" y="192" width="4" height="62" fill="#87CEEB"/>
+  <text x="44" y="218" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">AAS / AASX</text>
+  <text x="44" y="236" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Digital twins &amp; ECLASS</text>
 
   <!-- Tenders & Specs -->
-  <rect x="31" y="290" width="166" height="72" fill="#222222"/>
-  <rect x="28" y="287" width="166" height="72" fill="#111111" stroke="#333333" stroke-width="1.5"/>
-  <rect x="28" y="287" width="4" height="72" fill="#87CEEB"/>
-  <text x="42" y="311" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">Tenders &amp; Specs</text>
-  <text x="42" y="329" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">JSON property trees</text>
-  <text x="42" y="345" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">EN/DE values &amp; bounds</text>
+  <rect x="31" y="275" width="170" height="62" fill="#222222"/>
+  <rect x="28" y="272" width="170" height="62" fill="#111111" stroke="#333333" stroke-width="1.5"/>
+  <rect x="28" y="272" width="4" height="62" fill="#87CEEB"/>
+  <text x="44" y="298" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">Tenders &amp; Specs</text>
+  <text x="44" y="316" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Property trees &amp; units</text>
 
-  <!-- Bring-Your-Own Vectors -->
-  <rect x="31" y="378" width="166" height="72" fill="#222222"/>
-  <rect x="28" y="375" width="166" height="72" fill="#111111" stroke="#333333" stroke-width="1.5"/>
-  <rect x="28" y="375" width="4" height="72" fill="#87CEEB"/>
-  <text x="42" y="399" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">Vectors &amp; Rules</text>
-  <text x="42" y="417" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">FLOAT[n] vectors (BYO)</text>
-  <text x="42" y="433" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.2" fill="#9CA3AF">Overrides, hierarchies, gold</text>
+  <!-- Vectors & Rules -->
+  <rect x="31" y="355" width="170" height="62" fill="#222222"/>
+  <rect x="28" y="352" width="170" height="62" fill="#111111" stroke="#333333" stroke-width="1.5"/>
+  <rect x="28" y="352" width="4" height="62" fill="#87CEEB"/>
+  <text x="44" y="378" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">Vectors &amp; Rules</text>
+  <text x="44" y="396" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Embeddings &amp; overrides</text>
 
-  <!-- ==================== COLUMN 2: SQL ENTRY (PEG -> 93 FUNCTIONS ONLY) ==================== -->
-  <!-- Shared PEG Grammar Box (DuckDB 2.0+) -->
-  <rect x="232" y="115" width="216" height="162" fill="#FF4500"/>
-  <rect x="228" y="111" width="216" height="162" fill="#151515" stroke="#FF4500" stroke-width="2"/>
-  <rect x="228" y="111" width="216" height="24" fill="#FF4500"/>
-  <text x="238" y="127" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#0A0A0A">DUCKDB 2.0+ // OPT-IN PEG</text>
+  <!-- ==================== COLUMN 2: SQL ENTRY (x=232, w=212) ==================== -->
+  <!-- Opt-in Dialect (DuckDB 2.0+) -->
+  <rect x="236" y="116" width="212" height="124" fill="#FF4500"/>
+  <rect x="232" y="112" width="212" height="124" fill="#151515" stroke="#FF4500" stroke-width="2"/>
+  <rect x="232" y="112" width="212" height="24" fill="#FF4500"/>
+  <text x="244" y="128" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.6" font-weight="700" fill="#0A0A0A">OPT-IN DIALECT (DUCKDB 2.0+)</text>
+  <text x="246" y="164" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#FFFFFF">Similarity SQL</text>
+  <text x="246" y="186" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.8" fill="#FF581A">SEARCH · COVER · BOM · AAS</text>
+  <text x="246" y="206" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.8" fill="#9CA3AF">Composable PEG grammar</text>
 
-  <text x="240" y="152" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">GrammarExtension</text>
-  <text x="240" y="167" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" fill="#FF581A">active_grammar_extensions</text>
-  <text x="240" y="180" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" fill="#87CEEB">  = ['similarity', ...]</text>
+  <!-- Clean Lowering Arrow -->
+  <line x1="338" y1="240" x2="338" y2="286" stroke="#FF4500" stroke-width="2" marker-end="url(#ao-arrow-orange)"/>
+  <rect x="302" y="253" width="72" height="18" fill="#0A0A0A"/>
+  <text x="338" y="266" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#FF581A">lowers to</text>
 
-  <!-- Subordinate Alias Pill (side-by-side / inside same vector) -->
-  <rect x="240" y="191" width="192" height="33" fill="#0A0A0A" stroke="#555555" stroke-width="1" stroke-dasharray="4,3"/>
-  <text x="336" y="205" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" font-weight="700" fill="#E0E0E0">or DialectExtension alias</text>
-  <text x="336" y="218" text-anchor="middle" font-family="'Inter', system-ui, sans-serif" font-size="9" fill="#9CA3AF">same BuildSimilarityGrammarChanges()</text>
+  <!-- Standard SQL API -->
+  <rect x="236" y="296" width="212" height="122" fill="#87CEEB"/>
+  <rect x="232" y="292" width="212" height="122" fill="#111111" stroke="#87CEEB" stroke-width="1.5"/>
+  <rect x="232" y="292" width="212" height="24" fill="#87CEEB"/>
+  <text x="244" y="308" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.6" font-weight="700" fill="#0A0A0A">STANDARD SQL API</text>
+  <text x="246" y="344" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#FFFFFF">SQL Functions &amp; Macros</text>
+  <text x="246" y="368" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.8" fill="#9CA3AF">Direct SQL on DuckDB 1.5 &amp; 2.0</text>
+  <text x="246" y="388" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.8" fill="#9CA3AF">Optional SQL audit output</text>
 
-  <text x="240" y="242" font-family="'Inter', system-ui, sans-serif" font-size="10" fill="#9CA3AF">Default tokenizer · 0 reserved</text>
-  <text x="240" y="257" font-family="'Inter', system-ui, sans-serif" font-size="10" fill="#9CA3AF">keywords · optional SQL audit flag</text>
-
-  <!-- Single Shared AST Lowering Funnel (strictly PEG -> 93 SQL Functions) -->
-  <line x1="336" y1="277" x2="336" y2="328" stroke="#FF4500" stroke-width="2" marker-end="url(#ao-arrow-orange)"/>
-  <rect x="262" y="292" width="148" height="22" fill="#0A0A0A" stroke="#FF4500" stroke-width="1"/>
-  <text x="336" y="306.5" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" font-weight="700" fill="#FF581A">strict AST lowering</text>
-
-  <!-- Standard SQL Functions (SOLE funnel into 03 / ENGINE) -->
-  <rect x="232" y="336" width="216" height="112" fill="#87CEEB"/>
-  <rect x="228" y="332" width="216" height="112" fill="#111111" stroke="#87CEEB" stroke-width="1.5"/>
-  <rect x="228" y="332" width="216" height="24" fill="#87CEEB"/>
-  <text x="238" y="348" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#0A0A0A">DUCKDB 1.5.6 + 2.0.1 // SOLE API</text>
-  <text x="242" y="376" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#FFFFFF">93 SQL Functions</text>
-  <text x="242" y="394" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Scalars, macros &amp; table fns</text>
-  <text x="242" y="410" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Zero extra runtime operators</text>
-  <text x="242" y="428" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" fill="#87CEEB">PEG is a no-op on 1.5.6</text>
-
-  <!-- ==================== COLUMN 3: 7-TIER ENGINE (equal 12px top/bottom padding) ==================== -->
-  <!-- 7 * 38 + 6 * 6 = 302; + 24 (12 top + 12 bottom) = 326 -->
-  <rect x="492" y="115" width="290" height="326" fill="#FFFFFF"/>
-  <rect x="488" y="111" width="290" height="326" fill="#111111" stroke="#FFFFFF" stroke-width="1.5"/>
+  <!-- ==================== COLUMN 3: ENGINE (x=482, w=302, y=112..414) ==================== -->
+  <rect x="486" y="116" width="302" height="302" fill="#FFFFFF"/>
+  <rect x="482" y="112" width="302" height="302" fill="#111111" stroke="#FFFFFF" stroke-width="1.5"/>
 
   <g font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace">
-    <!-- T1 -->
-    <rect x="500" y="123" width="266" height="38" fill="#151515" stroke="#333333" stroke-width="1"/>
-    <rect x="500" y="123" width="32" height="38" fill="#FF4500"/>
-    <text x="516" y="146" text-anchor="middle" font-size="11" font-weight="700" fill="#0A0A0A">T1</text>
-    <text x="542" y="139" font-size="10.5" font-weight="700" fill="#FFFFFF">Inline Expressions</text>
-    <text x="756" y="139" text-anchor="end" font-size="9.5" fill="#87CEEB">32</text>
-    <text x="542" y="153" font-family="'Inter', system-ui, sans-serif" font-size="9.5" fill="#9CA3AF">SCORE · QUANTITY · SATISFIES · MINHASH</text>
+    <!-- Row 1: Material & BOM Search -->
+    <rect x="496" y="126" width="274" height="46" fill="#151515" stroke="#333333" stroke-width="1"/>
+    <rect x="496" y="126" width="6" height="46" fill="#FF4500"/>
+    <text x="514" y="146" font-size="11.5" font-weight="700" fill="#FFFFFF">Material &amp; BOM Search</text>
+    <text x="514" y="162" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10" fill="#9CA3AF">Jaccard · WL kernel · analogs · BOM</text>
 
-    <!-- T2 -->
-    <rect x="500" y="167" width="266" height="38" fill="#151515" stroke="#333333" stroke-width="1"/>
-    <rect x="500" y="167" width="32" height="38" fill="#FF4500"/>
-    <text x="516" y="190" text-anchor="middle" font-size="11" font-weight="700" fill="#0A0A0A">T2</text>
-    <text x="542" y="183" font-size="10.5" font-weight="700" fill="#FFFFFF">Material, Lifecycle &amp; BOM</text>
-    <text x="756" y="183" text-anchor="end" font-size="9.5" fill="#87CEEB">17</text>
-    <text x="542" y="197" font-family="'Inter', system-ui, sans-serif" font-size="9.3" fill="#9CA3AF">SEARCH · PREDECESSORS · ANALOGS · BOM</text>
+    <!-- Row 2: Requirements Coverage -->
+    <rect x="496" y="183" width="274" height="46" fill="#151515" stroke="#333333" stroke-width="1"/>
+    <rect x="496" y="183" width="6" height="46" fill="#FF4500"/>
+    <text x="514" y="203" font-size="11.5" font-weight="700" fill="#FFFFFF">Requirements Coverage</text>
+    <text x="514" y="219" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10" fill="#9CA3AF">Property trees · EN/DE units · gaps</text>
 
-    <!-- T3 -->
-    <rect x="500" y="211" width="266" height="38" fill="#151515" stroke="#333333" stroke-width="1"/>
-    <rect x="500" y="211" width="32" height="38" fill="#FF4500"/>
-    <text x="516" y="234" text-anchor="middle" font-size="11" font-weight="700" fill="#0A0A0A">T3</text>
-    <text x="542" y="227" font-size="10.5" font-weight="700" fill="#FFFFFF">Coverage &amp; Property Trees</text>
-    <text x="756" y="227" text-anchor="end" font-size="9.5" fill="#87CEEB">9</text>
-    <text x="542" y="241" font-family="'Inter', system-ui, sans-serif" font-size="9.5" fill="#9CA3AF">COVER · GAPS · TREES FROM JSON</text>
+    <!-- Row 3: Classification & Review -->
+    <rect x="496" y="240" width="274" height="46" fill="#151515" stroke="#333333" stroke-width="1"/>
+    <rect x="496" y="240" width="6" height="46" fill="#87CEEB"/>
+    <text x="514" y="260" font-size="11.5" font-weight="700" fill="#FFFFFF">Classification &amp; Review</text>
+    <text x="514" y="276" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10" fill="#9CA3AF">Catalogue scoring · HITL queues</text>
 
-    <!-- T4 -->
-    <rect x="500" y="255" width="266" height="38" fill="#151515" stroke="#333333" stroke-width="1"/>
-    <rect x="500" y="255" width="32" height="38" fill="#87CEEB"/>
-    <text x="516" y="278" text-anchor="middle" font-size="11" font-weight="700" fill="#0A0A0A">T4</text>
-    <text x="542" y="271" font-size="10.5" font-weight="700" fill="#FFFFFF">Classification &amp; Review</text>
-    <text x="756" y="271" text-anchor="end" font-size="9.5" fill="#87CEEB">5</text>
-    <text x="542" y="285" font-family="'Inter', system-ui, sans-serif" font-size="9.5" fill="#9CA3AF">CLASSIFY · FLOOR · REVIEW QUEUE</text>
+    <!-- Row 4: Evaluation & Scale -->
+    <rect x="496" y="297" width="274" height="46" fill="#151515" stroke="#333333" stroke-width="1"/>
+    <rect x="496" y="297" width="6" height="46" fill="#87CEEB"/>
+    <text x="514" y="317" font-size="11.5" font-weight="700" fill="#FFFFFF">Evaluation &amp; Scale</text>
+    <text x="514" y="333" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10" fill="#9CA3AF">Ranking · calibration · LSH · clustering</text>
 
-    <!-- T5 -->
-    <rect x="500" y="299" width="266" height="38" fill="#151515" stroke="#333333" stroke-width="1"/>
-    <rect x="500" y="299" width="32" height="38" fill="#87CEEB"/>
-    <text x="516" y="322" text-anchor="middle" font-size="11" font-weight="700" fill="#0A0A0A">T5</text>
-    <text x="542" y="315" font-size="10.5" font-weight="700" fill="#FFFFFF">Eval, LSH &amp; Clustering</text>
-    <text x="756" y="315" text-anchor="end" font-size="9.5" fill="#87CEEB">8</text>
-    <text x="542" y="329" font-family="'Inter', system-ui, sans-serif" font-size="9.5" fill="#9CA3AF">EVALUATE · FIT · INDEX · CLUSTER</text>
-
-    <!-- T6 -->
-    <rect x="500" y="343" width="266" height="38" fill="#151515" stroke="#333333" stroke-width="1"/>
-    <rect x="500" y="343" width="32" height="38" fill="#87CEEB"/>
-    <text x="516" y="366" text-anchor="middle" font-size="11" font-weight="700" fill="#0A0A0A">T6</text>
-    <text x="542" y="359" font-size="10.5" font-weight="700" fill="#FFFFFF">AAS Pipelines &amp; Search</text>
-    <text x="756" y="359" text-anchor="end" font-size="9.5" fill="#87CEEB">4</text>
-    <text x="542" y="373" font-family="'Inter', system-ui, sans-serif" font-size="9.5" fill="#9CA3AF">AAS TREES · ISSUES · FIND · EXPORT</text>
-
-    <!-- T7 -->
-    <rect x="500" y="387" width="266" height="38" fill="#151515" stroke="#333333" stroke-width="1"/>
-    <rect x="500" y="387" width="32" height="38" fill="#E0E0E0"/>
-    <text x="516" y="410" text-anchor="middle" font-size="11" font-weight="700" fill="#0A0A0A">T7</text>
-    <text x="542" y="403" font-size="10.5" font-weight="700" fill="#FFFFFF">ERP, Embed &amp; Status</text>
-    <text x="756" y="403" text-anchor="end" font-size="9.5" fill="#87CEEB">18</text>
-    <text x="542" y="417" font-family="'Inter', system-ui, sans-serif" font-size="9.5" fill="#9CA3AF">ERP SAP/D365 · EMBED · SHOW STATUS</text>
+    <!-- Row 5: AAS, ERP & Embeddings -->
+    <rect x="496" y="354" width="274" height="46" fill="#151515" stroke="#333333" stroke-width="1"/>
+    <rect x="496" y="354" width="6" height="46" fill="#E0E0E0"/>
+    <text x="514" y="374" font-size="11.5" font-weight="700" fill="#FFFFFF">AAS, ERP &amp; Embeddings</text>
+    <text x="514" y="390" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10" fill="#9CA3AF">AAS v3 · SAP/D365 · fused vectors</text>
   </g>
 
-  <!-- ==================== COLUMN 4: OUTPUTS ==================== -->
-  <!-- Ranked Candidates -->
-  <rect x="829" y="114" width="180" height="72" fill="#222222"/>
-  <rect x="826" y="111" width="180" height="72" fill="#111111" stroke="#333333" stroke-width="1.5"/>
-  <rect x="826" y="111" width="4" height="72" fill="#00FF00"/>
-  <text x="840" y="135" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">Ranked Matches</text>
-  <text x="840" y="153" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">coverage, similarity,</text>
-  <text x="840" y="169" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">predecessor confidence</text>
+  <!-- ==================== COLUMN 4: OUTPUTS (x=822, w=190, h=62) ==================== -->
+  <!-- Ranked Matches -->
+  <rect x="825" y="115" width="190" height="62" fill="#222222"/>
+  <rect x="822" y="112" width="190" height="62" fill="#111111" stroke="#333333" stroke-width="1.5"/>
+  <rect x="822" y="112" width="4" height="62" fill="#00FF00"/>
+  <text x="838" y="138" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">Ranked Matches</text>
+  <text x="838" y="156" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Similarity, coverage &amp; analogs</text>
 
-  <!-- Actionable Gap Trace -->
-  <rect x="829" y="202" width="180" height="72" fill="#222222"/>
-  <rect x="826" y="199" width="180" height="72" fill="#111111" stroke="#FF4500" stroke-width="1.5"/>
-  <rect x="826" y="199" width="4" height="72" fill="#FF4500"/>
-  <text x="840" y="223" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">Gap Explanations</text>
-  <text x="840" y="241" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Failing attribute values,</text>
-  <text x="840" y="257" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">SI deltas &amp; missing counts</text>
+  <!-- Gap Explanations -->
+  <rect x="825" y="195" width="190" height="62" fill="#222222"/>
+  <rect x="822" y="192" width="190" height="62" fill="#111111" stroke="#FF4500" stroke-width="1.5"/>
+  <rect x="822" y="192" width="4" height="62" fill="#FF4500"/>
+  <text x="838" y="218" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">Gap Explanations</text>
+  <text x="838" y="236" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Missing items &amp; unit deltas</text>
 
-  <!-- AAS Write-back & Review -->
-  <rect x="829" y="290" width="180" height="72" fill="#222222"/>
-  <rect x="826" y="287" width="180" height="72" fill="#111111" stroke="#333333" stroke-width="1.5"/>
-  <rect x="826" y="287" width="4" height="72" fill="#87CEEB"/>
-  <text x="840" y="311" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">AAS &amp; Review JSON</text>
-  <text x="840" y="329" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Coverage submodel write-</text>
-  <text x="840" y="345" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">back &amp; HITL review queues</text>
+  <!-- Clusters & Metrics -->
+  <rect x="825" y="275" width="190" height="62" fill="#222222"/>
+  <rect x="822" y="272" width="190" height="62" fill="#111111" stroke="#333333" stroke-width="1.5"/>
+  <rect x="822" y="272" width="4" height="62" fill="#87CEEB"/>
+  <text x="838" y="298" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">Clusters &amp; Metrics</text>
+  <text x="838" y="316" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Entity groups &amp; eval scores</text>
 
-  <!-- SQL Audit String -->
-  <rect x="829" y="378" width="180" height="72" fill="#222222"/>
-  <rect x="826" y="375" width="180" height="72" fill="#111111" stroke="#333333" stroke-width="1.5"/>
-  <rect x="826" y="375" width="4" height="72" fill="#FFFF00"/>
-  <text x="840" y="399" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" fill="#FFFFFF">SQL Audit String</text>
-  <text x="840" y="417" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">SelectAtom SQL audit flag</text>
-  <text x="840" y="433" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">emits 1.5.6-portable SQL</text>
+  <!-- AAS & Review Queues -->
+  <rect x="825" y="355" width="190" height="62" fill="#222222"/>
+  <rect x="822" y="352" width="190" height="62" fill="#111111" stroke="#333333" stroke-width="1.5"/>
+  <rect x="822" y="352" width="4" height="62" fill="#FFFF00"/>
+  <text x="838" y="378" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#FFFFFF">AAS &amp; Review Queues</text>
+  <text x="838" y="396" font-family="'Inter', system-ui, -apple-system, sans-serif" font-size="10.5" fill="#9CA3AF">Coverage submodels &amp; HITL</text>
 
   <!-- ==================== CONNECTORS ==================== -->
-  <!-- Inputs -> SQL Entry (start cleanly at shadow edge x=197, bus at x=212) -->
+  <!-- Inputs -> SQL Entry (bus at x=214) -->
   <g fill="none" stroke="#87CEEB" stroke-width="1.5">
-    <line x1="197" y1="147" x2="212" y2="147"/>
-    <line x1="197" y1="235" x2="212" y2="235"/>
-    <line x1="197" y1="323" x2="212" y2="323"/>
-    <line x1="197" y1="411" x2="212" y2="411"/>
-    <line x1="212" y1="147" x2="212" y2="411"/>
-    <line x1="212" y1="188" x2="225" y2="188" marker-end="url(#ao-arrow-blue)"/>
-    <line x1="212" y1="388" x2="225" y2="388" marker-end="url(#ao-arrow-blue)"/>
+    <line x1="201" y1="143" x2="214" y2="143"/>
+    <line x1="201" y1="223" x2="214" y2="223"/>
+    <line x1="201" y1="303" x2="214" y2="303"/>
+    <line x1="201" y1="383" x2="214" y2="383"/>
+    <line x1="214" y1="143" x2="214" y2="383"/>
+    <line x1="214" y1="174" x2="229" y2="174" marker-end="url(#ao-arrow-blue)"/>
+    <line x1="214" y1="353" x2="229" y2="353" marker-end="url(#ao-arrow-blue)"/>
   </g>
 
-  <!-- SOLE Execution Funnel: 93 SQL Functions -> 03 / ENGINE -->
-  <line x1="448" y1="388" x2="484" y2="388" stroke="#87CEEB" stroke-width="2" marker-end="url(#ao-arrow-blue)"/>
+  <!-- SQL Functions & Macros -> Engine -->
+  <line x1="448" y1="353" x2="479" y2="353" stroke="#87CEEB" stroke-width="2" marker-end="url(#ao-arrow-blue)"/>
 
-  <!-- Optional dashed SQL Audit bypass (PEG -> SQL Audit String, running cleanly along y=459) -->
-  <path d="M 448 258 L 468 258 L 468 462 L 916 462 L 916 455" fill="none" stroke="#FFFF00" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#ao-arrow-yellow)"/>
-  <rect x="615" y="452" width="166" height="19" fill="#0A0A0A" stroke="#FFFF00" stroke-width="1"/>
-  <text x="698" y="465" text-anchor="middle" font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.8" fill="#FFFF00">SQL audit (0 execution)</text>
-
-  <!-- Engine -> Outputs (bus line at x=805) -->
+  <!-- Engine -> Outputs (bus at x=803) -->
   <g fill="none" stroke="#FFFFFF" stroke-width="1.5">
-    <line x1="782" y1="274" x2="805" y2="274"/>
-    <line x1="805" y1="147" x2="805" y2="411"/>
-    <line x1="805" y1="147" x2="823" y2="147" marker-end="url(#ao-arrow-white)"/>
-    <line x1="805" y1="235" x2="823" y2="235" marker-end="url(#ao-arrow-orange)" stroke="#FF4500"/>
-    <line x1="805" y1="323" x2="823" y2="323" marker-end="url(#ao-arrow-white)"/>
-    <line x1="805" y1="411" x2="823" y2="411" marker-end="url(#ao-arrow-white)"/>
-  </g>
-
-  <!-- Footer Legend Strip (tier domains only — all 93 functions run on 1.5.6 & 2.0.1) -->
-  <line x1="28" y1="484" x2="1009" y2="484" stroke="#333333" stroke-width="1"/>
-  <g font-family="'Space Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.8" fill="#9CA3AF">
-    <rect x="28" y="498" width="12" height="12" fill="#FF4500"/>
-    <text x="48" y="508">Core matching &amp; BOM tiers (T1–T3)</text>
-
-    <rect x="296" y="498" width="12" height="12" fill="#87CEEB"/>
-    <text x="316" y="508">ML, scale &amp; AAS tiers (T4–T6)</text>
-
-    <rect x="546" y="498" width="12" height="12" fill="#E0E0E0"/>
-    <text x="566" y="508">ERP, embed &amp; status (T7)</text>
-
-    <text x="1009" y="508" text-anchor="end" fill="#9CA3AF">all 93 run on 1.5.6 &amp; 2.0.1 · 32+17+9+5+8+4+18</text>
+    <line x1="788" y1="263" x2="803" y2="263"/>
+    <line x1="803" y1="143" x2="803" y2="383"/>
+    <line x1="803" y1="143" x2="819" y2="143" marker-end="url(#ao-arrow-white)"/>
+    <line x1="803" y1="223" x2="819" y2="223" marker-end="url(#ao-arrow-orange)" stroke="#FF4500"/>
+    <line x1="803" y1="303" x2="819" y2="303" marker-end="url(#ao-arrow-white)"/>
+    <line x1="803" y1="383" x2="819" y2="383" marker-end="url(#ao-arrow-white)"/>
   </g>
 </svg>

@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/architecture-overview.svg" alt="anofox-similarity architecture: opt-in DuckDB 2.0 PEG grammar lowering strictly to 93 standard SQL functions over a 7-tier engine" width="880">
+  <img src="docs/assets/architecture-overview.svg" alt="anofox-similarity architecture: ERP, AAS, specs, and vectors flow through the optional DuckDB 2.0 Similarity SQL dialect or standard SQL functions and macros into five core capability areas" width="880">
 </p>
 
 A DuckDB extension that answers two questions on enterprise master data in pure SQL:
