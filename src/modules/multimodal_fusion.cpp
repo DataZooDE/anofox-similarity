@@ -111,17 +111,17 @@ static void FuseEmbeddingsFunction(DataChunk &args, ExpressionState &state, Vect
 			continue;
 		}
 
-		try {
-			// in double, so that the sum of three large FLOAT weights cannot overflow to inf
-			double w_structural = structural_weight_data[ws_idx];
-			double w_textual = textual_weight_data[wt_idx];
-			double w_transactional = transactional_weight_data[wx_idx];
+		// in double, so that the sum of three large FLOAT weights cannot overflow to inf
+		double w_structural = structural_weight_data[ws_idx];
+		double w_textual = textual_weight_data[wt_idx];
+		double w_transactional = transactional_weight_data[wx_idx];
 
-			if (!std::isfinite(w_structural) || !std::isfinite(w_textual) || !std::isfinite(w_transactional) ||
-			    w_structural < 0.0 || w_textual < 0.0 || w_transactional < 0.0) {
-				result_validity.SetInvalid(i);
-				continue;
-			}
+		if (!std::isfinite(w_structural) || !std::isfinite(w_textual) || !std::isfinite(w_transactional) ||
+		    w_structural < 0.0 || w_textual < 0.0 || w_transactional < 0.0) {
+			throw InvalidInputException("fuse_embeddings: weights must be finite and non-negative");
+		}
+
+		try {
 
 			// A modality only contributes when its weight is strictly positive. When it does
 			// contribute, its embedding vector must be present; a NULL vector at a positive
@@ -253,6 +253,14 @@ static const DefaultTableMacro COMPUTE_FUSED_EMBEDDINGS_MACRO = {
 			       COALESCE(weights_textual, 0.5) AS wt,
 			       COALESCE(weights_transactional, 0.0) AS wx
 		),
+		guard AS (
+			SELECT CASE
+				WHEN NOT isfinite(ws) OR NOT isfinite(wt) OR NOT isfinite(wx)
+				     OR ws < 0 OR wt < 0 OR wx < 0
+				THEN error('compute_fused_embeddings: weights must be finite and non-negative')
+			END AS g
+			FROM raw_weights
+		),
 		weights AS (
 			-- Normalize so fusion_weights reflects the weights actually applied by fuse_embeddings
 			-- (which normalizes internally); guard against a zero sum.
@@ -262,6 +270,8 @@ static const DefaultTableMacro COMPUTE_FUSED_EMBEDDINGS_MACRO = {
 				'transactional': wx / NULLIF(ws + wt + wx, 0)
 			}::STRUCT(structural FLOAT, textual FLOAT, transactional FLOAT) AS w
 			FROM raw_weights
+			CROSS JOIN guard
+			WHERE guard.g IS NULL
 		),
 		fused AS (
 			SELECT
@@ -276,12 +286,14 @@ static const DefaultTableMacro COMPUTE_FUSED_EMBEDDINGS_MACRO = {
 			FROM material_embeddings me
 			CROSS JOIN weights
 			CROSS JOIN raw_weights
+			CROSS JOIN guard
 			-- Only require a modality's vector when that modality has positive weight, mirroring
 			-- fuse_embeddings itself. Gate on the COALESCEd raw_weights.ws/wt/wx (not the bare
 			-- weights_structural/weights_textual/weights_transactional macro params): an explicit
 			-- weights_transactional := NULL must be treated as its default 0.0, not as
 			-- "NULL = 0 is NULL" (falsy), which previously dropped every row lacking that modality.
-			WHERE (ws = 0 OR me.structural_embedding IS NOT NULL)
+			WHERE guard.g IS NULL
+			  AND (ws = 0 OR me.structural_embedding IS NOT NULL)
 			  AND (wt = 0 OR me.textual_embedding IS NOT NULL)
 			  AND (wx = 0 OR me.transactional_embedding IS NOT NULL)
 		)

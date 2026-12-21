@@ -169,7 +169,7 @@ match gives an empty result.
 | NULL list in a set measure | NULL; an empty request gives NULL for directional measures, and `jaccard_similarity([], [])` is 0.0 |
 | Different dimensions in `value_satisfies` (5 A vs 5 V) | Not an error: score 0.0 with rule `gate` |
 | Circular BOM reference | Traversal stops at the depth limit |
-| anofox-forecast not loaded | `compute_transactional_embeddings` raises an "install anofox-forecast" error; the SQL macros that need it (`extract_ts_features`, `recompute_embedding_statistics`, `compute_domain_specific_statistics`) fail with a catalog error naming `anofox_fcst_ts_features` |
+| anofox-forecast not loaded | `compute_transactional_embeddings`, `extract_ts_features`, `recompute_embedding_statistics` and `compute_domain_specific_statistics` raise an actionable `BinderException` naming `anofox_forecast` (install/load, or update if `anofox_fcst_ts_features_agg` is missing) |
 
 ---
 

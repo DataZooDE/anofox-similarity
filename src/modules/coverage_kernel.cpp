@@ -156,8 +156,14 @@ void CheckNodesType(const string &fn, const string &name, const LogicalType &t) 
 	if (!node) {
 		return;
 	}
+	bool has_node_id = false, has_node_kind = false;
 	for (auto &field : StructType::GetChildTypes(*node)) {
 		auto fname = StringUtil::Lower(static_cast<const string &>(field.first));
+		if (fname == "node_id") {
+			has_node_id = true;
+		} else if (fname == "node_kind") {
+			has_node_kind = true;
+		}
 		auto &ft = field.second;
 		if (fname == "probs") {
 			if (!IsNullType(ft) && (ft.id() != LogicalTypeId::MAP || !MapType::ValueType(ft).IsNumeric())) {
@@ -184,6 +190,10 @@ void CheckNodesType(const string &fn, const string &name, const LogicalType &t) 
 		} else {
 			CheckScalarField(fn, fname, ft);
 		}
+	}
+	if (!has_node_id || !has_node_kind) {
+		throw InvalidInputException("%s: %s node structs must include 'node_id' and 'node_kind' fields (got %s)", fn,
+		                            name, t.ToString());
 	}
 }
 

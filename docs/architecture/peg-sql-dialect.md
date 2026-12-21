@@ -65,8 +65,9 @@ valid unquoted table, column, and CTE names.
 
 ## Precedence & Ambiguity Control
 
-1. **`BaseExpression` inside `SingleExpression` (parenthesize `.field`):** Operands use
-   `BaseExpression` rather than greedy `Expression` so trailing operators (`>= 0.5`, `AND`,
+1. **`PrefixExpression` inside `SingleExpression` (parenthesize `.field`):** Operands use
+   `PrefixExpression` (allowing unary `-`/`+` without grabbing trailing binary operators) rather
+   than greedy `Expression` so trailing operators (`>= 0.5`, `AND`,
    `OR`, `AS alias`) bind outside the similarity expression. Trade-off: postfix `.field`
    extraction on struct-returning expressions (`SIMILARITY SATISFIES`, `SIMILARITY QUANTITY`)
    binds to the trailing literal unless parenthesized: write
@@ -94,9 +95,9 @@ valid unquoted table, column, and CTE names.
 | # | Dialect Form | Emitted Standard SQL | Caveats & Controls |
 |---|---|---|---|
 | 1 | `SIMILARITY GAPS ...` / `COVER ... USING GAPS` | `tree_coverage_trace(...) WHERE is_gap AND (value_score IS DISTINCT FROM 1 OR count_available < count_needed)` | Pass `FULL TRACE` to return all rows. **Warning:** never feed filtered `SIMILARITY GAPS` into `AAS COVERAGE RESULT` — `aas_coverage_result` averages `req_score` over its input rows and would silently omit passing requirements. Use `USING TRACE` or `FULL TRACE`. |
-| 2 | `UNITS tbl` | `(SELECT list(u) FROM tbl u)` | Eliminates repeated scalar subquery boilerplate around unit override tables. |
+| 2 | `UNITS tbl` | `(SELECT list(u) FROM tbl u)` (or `unit_table := 'tbl'` on `AAS FIND`) | Eliminates repeated scalar subquery boilerplate around unit override tables. |
 | 3 | `AS NODES` / `AS ATTRIBUTES` / `AS RAW` on `TREES FROM JSON` and `AAS TREES` | `AS NODES` (default when `AS` omitted): `n.* EXCLUDE (attributes)`. `AS ATTRIBUTES`: `unnest(n.attributes, recursive := true)`. `AS RAW`: un-unnested `trees` list (drops `filename` on globs). | Calling `AAS TREES ... AS NODES` and `AS ATTRIBUTES` separately parses files twice. Stage once via `AS RAW` for large AASX directories. |
-| 4 | String literal in `SIMILARITY SATISFIES` and `AAS FIND` | Wraps literal operand in `parse_quantity(<literal>[, <lang>[, <units>]])` | AST literal-only: `VARCHAR` columns are **not** auto-parsed (call `parse_quantity(col)`). Pass `LANG 'de'` (and/or `UNITS tbl`) on German decimal-comma/thousands-dot specs so `'2.500 mA'` is not parsed as `2.5 mA`. Passing `LANG`/`UNITS` with a non-literal operand raises `ParserException`. |
+| 4 | String literal in `SIMILARITY SATISFIES` and `AAS FIND` | Wraps literal operand in `parse_quantity(<literal>[, <lang>[, <units>]])` (`AAS FIND ... UNITS tbl` passes the raw literal plus `unit_table := 'tbl'` and optional `lang := ...` for `attrs_satisfying` to parse once in a CTE) | AST literal-only: `VARCHAR` columns are **not** auto-parsed (call `parse_quantity(col)`). Pass `LANG 'de'` (and/or `UNITS tbl`) on German decimal-comma/thousands-dot specs so `'2.500 mA'` is not parsed as `2.5 mA`. Passing `LANG`/`UNITS` with a non-literal operand raises `ParserException`. |
 | 5 | `SIMILARITY EMBED JACCARD FROM bom AS VECTORS` | `array_agg(minhash_value ORDER BY seed)::FLOAT[128]` grouped per material | Default when `AS` is omitted is `AS ROWS` (128 seed rows/material). Pass `AS VECTORS` explicitly for `FLOAT[128]`. |
 
 Also note: `COVER TREES ... CATALOGUE <tbl>` auto-sets `default_bounds := 'catalogue'` on
@@ -165,7 +166,7 @@ Every function in [`API_REFERENCE.md`](../API_REFERENCE.md) maps to one of seven
 | `SIMILARITY SEARCH [SQL] <id \| FROM tbl> [IN bom] [USING JACCARD \| CONTAINMENT \| WL KERNEL [(DEPTH d)]] [TOP k] [WITH (...)]` | `find_similar_materials_jaccard` (default when `USING` omitted) / `find_similar_materials_wl_kernel` |
 | `SIMILARITY PREDECESSORS [SQL] <OF id \| [OF] FROM tbl> [IN bom] [MOVEMENTS mov] [WITH (...)]` | `infer_predecessors(...)` |
 | `SIMILARITY ANALOGS [SQL] <OF id \| [OF] FROM tbl> [IN bom] [MOVEMENTS mov] [TOP k] [WITH (...)]` | `cold_start_analogs(...)` |
-| `[SIMILARITY] BOM [SQL] EXPLODE id [DEPTH n] [FROM hdr, comp]` | `bom_explosion_1level` (`DEPTH 1` / omitted) / `bom_explosion_multilevel` |
+| `[SIMILARITY] BOM [SQL] EXPLODE id [DEPTH n] [FROM hdr, comp]` | `bom_explosion_1level` (`DEPTH 1`) / `bom_explosion_multilevel` (omitted `DEPTH` defaults to `10`, or `DEPTH n`) |
 | `[SIMILARITY] BOM [SQL] WHERE USED child [FROM hdr, comp]` | `bom_where_used(...)` |
 | `[SIMILARITY] BOM [SQL] COMMON m1 AND m2 [FROM hdr, comp]` | `bom_common_components(...)` |
 | `[SIMILARITY] BOM [SQL] NEIGHBORHOOD root [DEPTH n] [IN bom]` | `bom_dfs_neighborhood(...)` |

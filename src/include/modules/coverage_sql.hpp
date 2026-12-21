@@ -34,11 +34,7 @@ inline unique_ptr<SubqueryRef> CoverageSubquery(const string &query, ClientConte
 
 //! A validated identifier path, each segment double-quoted ("schema"."table").
 inline string QuotedIdentifier(const string &path) {
-	string out = "\"";
-	for (auto ch : path) {
-		out += ch == '.' ? string("\".\"") : ch == '"' ? string("\"\"") : string(1, ch);
-	}
-	return out + "\"";
+	return FormatSQLIdentifierPath(path);
 }
 
 //! A SQL list literal of quoted strings, e.g. ['a', 'b'].
@@ -127,7 +123,8 @@ struct CoverageParamReader {
 		}
 		table = ValidateSQLIdentifierPath(table, name);
 		if (!TableExists(context, table)) {
-			throw BinderException("%s: %s '%s' does not exist", fn, name, table);
+			throw BinderException("%s: %s '%s' does not exist (if '%s' is a CTE, materialize it as a TEMP TABLE or VIEW)",
+			                      fn, name, table, table);
 		}
 		ValidateTableColumns(context, table, columns, name);
 		return table;
@@ -150,10 +147,13 @@ struct CoverageParamReader {
 	//! A validated plain column name, quoted.
 	string Column(const string &table, const char *name, const string &fallback, const char *table_param) const {
 		auto column = Str(name, fallback);
-		if (column.empty() || column.find('.') != string::npos) {
+		if (column.empty()) {
 			throw BinderException("%s: %s must be a column name", fn, name);
 		}
 		ValidateSQLIdentifierPath(column, name);
+		if (SplitIdentifierPath(column).size() != 1) {
+			throw BinderException("%s: %s must be a column name", fn, name);
+		}
 		if (!TableHasColumn(context, table, column)) {
 			throw BinderException("%s: %s '%s' has no column '%s' (%s)", fn, table_param, table, column, name);
 		}

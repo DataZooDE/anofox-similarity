@@ -274,16 +274,20 @@ WHERE satisfied;
 ```
 
 **`attrs_satisfying(attr_key, requirement)`** with named `attrs_table` (default
-`'tree_attributes'`), `tol`, `soft_band`, `scale`, `default_bound` as in
+`'tree_attributes'`), `lang`, `unit_table`, `tol`, `soft_band`, `scale`, `default_bound` as in
 [`value_satisfies`](11-quantities.md).
 
 - Rows whose `attr_key` equals `attr_key` after `semantic_key` match: any release, IRDI or
   ECLASS IRI. Rows without `attr_key` (hand-made tables, `tree_from_json`) match by `name`,
   case-insensitively.
-- `requirement` is a STRUCT with `lo`, `hi`, `dimension`, `bound` (`parse_quantity` output).
+- `requirement` is either a STRUCT with `lo`, `hi`, `dimension`, `bound` (`parse_quantity` output)
+  or a `VARCHAR` literal parsed with `parse_quantity` (using optional `lang` and `unit_table`;
+  passing `lang` or `unit_table` with a STRUCT requirement is an error).
   The dimension gate applies: 5 V never satisfies 5 A (`rule = 'gate'`, score 0).
 - Returns `tree_id, node_id, attr_id, name, attr_key, value, score, distance, rule, satisfied`,
   best first. `satisfied` is score 1; use `tol := 0, soft_band := 0` for hard limits.
+  Temperature uses a fixed `1 K` tolerance and `2.5 K` soft band unless hard limits
+  (`tol := 0, soft_band := 0`) are specified.
 
 ## Data quality and enrichment: aas_quality, suggest_semantic_id
 
@@ -494,16 +498,17 @@ SELECT aas_to_trees(content) FROM read_text('http://localhost:8081/submodels/' |
 
 *Table function*
 
-Which attributes satisfy a requirement: every row of attrs_table (default 'tree_attributes') whose attr_key equals attr_key after semantic_key (any release, IRDI or ECLASS IRI; rows without attr_key match by name, case-insensitively), checked with value_satisfies against requirement (a STRUCT such as parse_quantity('mindestens 7637,1 mA')): direction (at_least, at_most, within, equals), units and the dimension gate (5 V never satisfies 5 A). Returns tree_id, node_id, attr_id, name, attr_key, value (the offered value in base units), score, distance, rule and satisfied (score 1), best first. tol, soft_band, scale and default_bound as in value_satisfies; tol := 0, soft_band := 0 for hard limits. A unit- and direction-aware query over AAS data that the AAS Query Language does not offer.
+Which attributes satisfy a requirement: every row of attrs_table (default 'tree_attributes') whose attr_key equals attr_key after semantic_key (any release, IRDI or ECLASS IRI; rows without attr_key match by name, case-insensitively), checked with value_satisfies against requirement (a STRUCT such as parse_quantity('mindestens 7637,1 mA'), or a VARCHAR parsed once via parse_quantity using optional lang and unit_table): direction (at_least, at_most, within, equals), units and the dimension gate (5 V never satisfies 5 A). Returns tree_id, node_id, attr_id, name, attr_key, value (the offered value in base units), score, distance, rule and satisfied (score 1), best first. tol, soft_band, scale and default_bound as in value_satisfies; tol := 0, soft_band := 0 for hard limits. lang and unit_table apply only when requirement is a VARCHAR. A unit- and direction-aware query over AAS data that the AAS Query Language does not offer.
 
 ```sql
-attrs_satisfying(attr_key, requirement, attrs_table, tol, soft_band, scale, default_bound)
+attrs_satisfying(attr_key, requirement, attrs_table, tol, soft_band, scale, default_bound, lang, unit_table)
 ```
 
 **Examples**
 
 ```sql
 SELECT tree_id, node_id, value FROM attrs_satisfying('0173-1#02-BAA120#008', parse_quantity('mindestens 7637,1 mA', 'de')) WHERE satisfied;
+SELECT tree_id, node_id, value FROM attrs_satisfying('0173-1#02-BAA120#008', 'mindestens 7637,1 mA', lang := 'de') WHERE satisfied;
 ```
 
 ### `trees_to_aas`

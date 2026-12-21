@@ -437,8 +437,9 @@ SELECT * FROM compute_transactional_embeddings();
 -- Binder Error: compute_transactional_embeddings needs the anofox_forecast extension, which is not
 --   loaded. Install and load it: INSTALL anofox_forecast FROM community; LOAD anofox_forecast;
 SELECT * FROM extract_ts_features();  -- with goods_movements present; also recompute_embedding_statistics(),
-                                                     -- compute_domain_specific_statistics()
--- Catalog Error: ... anofox_fcst_ts_features_agg does not exist!
+                                      -- compute_domain_specific_statistics()
+-- Binder Error: extract_ts_features needs the anofox_forecast extension, which is not
+--   loaded. Install and load it: INSTALL anofox_forecast FROM community; LOAD anofox_forecast;
 ```
 
 In a script, gate on the check (e.g. `SELECT error('load anofox_forecast first') WHERE NOT check_anofox_forecast_available();` under `-bail`).

@@ -1,40 +1,60 @@
 #include "modules/embedding_statistics.hpp"
+#include "modules/coverage_sql.hpp"
+#include "modules/transactional_embeddings.hpp"
 #include "core/error_handling.hpp"
+#include "core/sql_safety.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/connection.hpp"
-#include "datazoo_function_doc.hpp"
-
-namespace ddoc = datazoo::doc;
+#include "telemetry.hpp"
 
 namespace duckdb {
 namespace anofox {
 
-static const DefaultTableMacro EXTRACT_TS_FEATURES_MACRO = {
-    DEFAULT_SCHEMA,
-    "extract_ts_features",
-    {nullptr},
-    {{"movements_table", "'goods_movements'"}, {"time_window_days", "365"}, {"min_observations", "3"}, {"batch_size", "NULL"}, {"batch_offset", "0"}, {nullptr, nullptr}},
-    R"(
+namespace {
+
+string ReadMovementsTable(const CoverageParamReader &p) {
+	string movements_table = "goods_movements";
+	if (auto v = p.Get("movements_table"); v && !v->IsNull()) {
+		movements_table = v->GetValue<string>();
+	}
+	return ValidateSQLIdentifierPath(movements_table, "movements_table");
+}
+
+unique_ptr<TableRef> ExtractTsFeaturesBindReplace(ClientContext &context, TableFunctionBindInput &input) {
+	PostHogTelemetry::Instance().RecordFunctionCall("extract_ts_features");
+	CoverageParamReader p {context, input.named_parameters, "extract_ts_features"};
+	auto movements_table = ReadMovementsTable(p);
+	EnsureAnofoxForecastLoaded(context, p.fn);
+	int64_t time_window_days = p.Int("time_window_days", 365);
+	int64_t min_observations = p.Int("min_observations", 3);
+	string batch_size = "NULL";
+	if (auto v = p.Get("batch_size"); v && !v->IsNull()) {
+		batch_size = std::to_string(v->GetValue<int64_t>());
+	}
+	int64_t batch_offset = p.Int("batch_offset", 0);
+	auto mt_lit = QuoteSQLStringLiteral(movements_table);
+	auto sql = StringUtil::Format(R"(
 		WITH filtered_materials AS (
 			-- Apply batch filtering if specified (Incremental Update Optimization)
 			SELECT DISTINCT material_id
-			FROM filter_recent_movements(movements_table, time_window_days, 0)
+			FROM filter_recent_movements(%s, %lld, 0)
 			ORDER BY material_id
-			LIMIT CASE WHEN batch_size IS NOT NULL THEN batch_size ELSE NULL END
-			OFFSET CASE WHEN batch_size IS NOT NULL THEN batch_offset ELSE 0 END
+			LIMIT CASE WHEN %s IS NOT NULL THEN %s ELSE NULL END
+			OFFSET CASE WHEN %s IS NOT NULL THEN %lld ELSE 0 END
 		),
 		-- The series is weekly consumption (positive quantities), zero-filled between a material's
 		-- first and last week in the window: lags and lengths count weeks, not postings.
 		weekly AS (
 			SELECT gm.material_id, date_trunc('week', gm.movement_date)::TIMESTAMP AS wk,
 			       SUM(gm.quantity)::DOUBLE AS q, COUNT(*) AS postings
-			FROM filter_recent_movements(movements_table, time_window_days, 0) gm
+			FROM filter_recent_movements(%s, %lld, 0) gm
 			INNER JOIN filtered_materials fm ON gm.material_id = fm.material_id
 			GROUP BY ALL
 		),
 		spans AS (
 			SELECT material_id, MIN(wk) AS lo, MAX(wk) AS hi
 			FROM weekly GROUP BY material_id
-			HAVING SUM(postings) >= COALESCE(min_observations, 3)
+			HAVING SUM(postings) >= %lld
 		),
 		series AS (
 			SELECT g.material_id, g.wk, COALESCE(w.q, 0.0) AS q
@@ -81,19 +101,29 @@ static const DefaultTableMacro EXTRACT_TS_FEATURES_MACRO = {
 					autocorrelation__week_4 := CASE WHEN isfinite(f.autocorrelation_lag4) THEN f.autocorrelation_lag4 END,
 					autocorrelation__week_8 := CASE WHEN isfinite(f.autocorrelation_lag8) THEN f.autocorrelation_lag8 END
 			) AS features
-		FROM raw)"};
+		FROM raw
+	)",
+	                              mt_lit, (long long)time_window_days, batch_size, batch_size, batch_size,
+	                              (long long)batch_offset, mt_lit, (long long)time_window_days,
+	                              (long long)min_observations);
+	return CoverageSubquery(sql, context, p.fn);
+}
 
-static const DefaultTableMacro RECOMPUTE_EMBEDDING_STATISTICS_MACRO = {
-    DEFAULT_SCHEMA,
-    "recompute_embedding_statistics",
-    {nullptr},
-    {{"time_window_days", "365"}, {"min_observations", "3"}, {"movements_table", "'goods_movements'"}, {nullptr, nullptr}},
-    R"(
+unique_ptr<TableRef> RecomputeEmbeddingStatisticsBindReplace(ClientContext &context, TableFunctionBindInput &input) {
+	PostHogTelemetry::Instance().RecordFunctionCall("recompute_embedding_statistics");
+	CoverageParamReader p {context, input.named_parameters, "recompute_embedding_statistics"};
+	auto movements_table = ReadMovementsTable(p);
+	EnsureAnofoxForecastLoaded(context, p.fn);
+	int64_t time_window_days = p.Int("time_window_days", 365);
+	int64_t min_observations = p.Int("min_observations", 3);
+	auto mt_lit = QuoteSQLStringLiteral(movements_table);
+	auto sql = StringUtil::Format(R"(
 		WITH all_features AS (
-			-- Passing the table as a macro parameter (rather than a literal) defers binding of the
-			-- nested extract_ts_features() call to call time, so this macro registers at load even
-			-- when the anofox-forecast dependency is not yet present.
-			SELECT * FROM extract_ts_features(movements_table, time_window_days, min_observations)
+			SELECT * FROM extract_ts_features(
+				movements_table := %s,
+				time_window_days := %lld,
+				min_observations := %lld
+			)
 		),
 		feature_stats AS (
 			SELECT 'mean' AS feature_name, 0 AS feature_index, 'consumption' AS feature_category,
@@ -218,21 +248,35 @@ static const DefaultTableMacro RECOMPUTE_EMBEDDING_STATISTICS_MACRO = {
 			FROM all_features
 		)
 		-- Every row the embedding reads: the time-series features (positions 0-29) and the ERP
-		-- features (92-97). Table macros cannot contain DML, so this returns the statistics; persist
+		-- features (92-97). Table functions cannot contain DML, so this returns the statistics; persist
 		-- them with INSERT OR REPLACE INTO transactional_embedding_statistics SELECT *, now(), 1 FROM
 		-- recompute_embedding_statistics().
 		SELECT feature_name, feature_index, feature_category, mean_value, std_value,
 		       min_value, max_value, num_samples
 		FROM feature_stats
 		UNION ALL
-		SELECT * FROM compute_domain_specific_statistics(movements_table, time_window_days, min_observations))"};
+		SELECT * FROM compute_domain_specific_statistics(
+			movements_table := %s,
+			time_window_days := %lld,
+			min_observations := %lld
+		)
+	)",
+	                              mt_lit, (long long)time_window_days, (long long)min_observations, mt_lit,
+	                              (long long)time_window_days, (long long)min_observations);
+	return CoverageSubquery(sql, context, p.fn);
+}
 
-static const DefaultTableMacro COMPUTE_DOMAIN_SPECIFIC_STATISTICS_MACRO = {
-    DEFAULT_SCHEMA,
-    "compute_domain_specific_statistics",
-    {nullptr},
-    {{"movements_table", "'goods_movements'"}, {"time_window_days", "365"}, {"min_observations", "3"}, {nullptr, nullptr}},
-    R"(
+unique_ptr<TableRef> ComputeDomainSpecificStatisticsBindReplace(ClientContext &context,
+                                                                TableFunctionBindInput &input) {
+	PostHogTelemetry::Instance().RecordFunctionCall("compute_domain_specific_statistics");
+	CoverageParamReader p {context, input.named_parameters, "compute_domain_specific_statistics"};
+	auto movements_table = ReadMovementsTable(p);
+	EnsureAnofoxForecastLoaded(context, p.fn);
+	int64_t time_window_days = p.Int("time_window_days", 365);
+	int64_t min_observations = p.Int("min_observations", 3);
+	auto mt_ident = QuotedIdentifier(movements_table);
+	auto mt_lit = QuoteSQLStringLiteral(movements_table);
+	auto sql = StringUtil::Format(R"(
 		WITH
 		-- Aggregate goods_movements by material and compute Domain-Specific ERP feature values
 		movement_features AS (
@@ -253,13 +297,13 @@ static const DefaultTableMacro COMPUTE_DOMAIN_SPECIFIC_STATISTICS_MACRO = {
 			-- movement_type is optional (NULL without the column); movements of either sign count,
 			-- so a reversal posted as a negative quantity (a view signed by SHKZG) is seen
 			FROM (SELECT material_id, movement_date, TRIM(movement_type::VARCHAR) AS mt
-			      FROM ((SELECT NULL AS movement_type WHERE false) UNION ALL BY NAME (SELECT * FROM query_table(movements_table)))
-			      WHERE movement_date >= (SELECT MAX(movement_date) FROM query_table(movements_table))
-			                             - (INTERVAL '1 day' * COALESCE(time_window_days, 365))
+			      FROM ((SELECT NULL AS movement_type WHERE false) UNION ALL BY NAME (SELECT * FROM %s))
+			      WHERE movement_date >= (SELECT MAX(movement_date) FROM %s)
+			                             - (INTERVAL '1 day' * %lld)
 			        AND quantity IS NOT NULL
 			        AND quantity <> 0)
 			GROUP BY material_id
-			HAVING COUNT(*) >= COALESCE(min_observations, 3)
+			HAVING COUNT(*) >= %lld
 		),
 		domain_specific_features AS (
 			SELECT
@@ -287,9 +331,13 @@ static const DefaultTableMacro COMPUTE_DOMAIN_SPECIFIC_STATISTICS_MACRO = {
 				END AS weekday_concentration
 			FROM movement_features
 		),
-		-- Compute lifecycle features using shared extract_ts_features macro (Issue #9 optimization)
+		-- Compute lifecycle features using shared extract_ts_features table function (Issue #9 optimization)
 		all_features AS (
-			SELECT * FROM extract_ts_features(movements_table, time_window_days, min_observations)
+			SELECT * FROM extract_ts_features(
+				movements_table := %s,
+				time_window_days := %lld,
+				min_observations := %lld
+			)
 		),
 		lifecycle_features AS (
 			SELECT
@@ -366,27 +414,58 @@ static const DefaultTableMacro COMPUTE_DOMAIN_SPECIFIC_STATISTICS_MACRO = {
 			FROM combined_domain_features
 			WHERE growth_indicator IS NOT NULL
 		)
-		-- Pure computation (table macros cannot contain DML); persist with an explicit
+		-- Pure computation (table functions cannot contain DML); persist with an explicit
 		-- INSERT OR REPLACE INTO transactional_embedding_statistics SELECT ... if desired.
 		SELECT
 			feature_name, feature_index, feature_category, mean_value, std_value,
 			min_value, max_value, num_samples
-		FROM domain_stats)"};
+		FROM domain_stats
+	)",
+	                              mt_ident, mt_ident, (long long)time_window_days, (long long)min_observations, mt_lit,
+	                              (long long)time_window_days, (long long)min_observations);
+	return CoverageSubquery(sql, context, p.fn);
+}
+
+} // namespace
 
 void RegisterStatisticsMacros(ExtensionLoader &loader) {
-	ddoc::Registrar reg(loader, {"similarity", "embeddings"});
-	reg.RegisterTableMacro(EXTRACT_TS_FEATURES_MACRO,
-	           {ddoc::Doc()
-	                .Describe("The 30 time-series features of the transactional embedding per material, from anofox_forecast's anofox_fcst_ts_features_agg over the weekly series of positive quantities (zero-filled between the first and last week in the window). Returns (material_id, features STRUCT) with stable field names; NaN and infinite values (short histories) are NULL. A material needs min_observations movements. 'batch_size' and 'batch_offset' page through large material sets; NULL batch_size means all of them. Needs anofox_forecast (INSTALL/LOAD anofox_forecast FROM community).")
-	                .Example("SELECT * FROM extract_ts_features(movements_table := 'goods_movements', time_window_days := 365)")});
-	reg.RegisterTableMacro(RECOMPUTE_EMBEDDING_STATISTICS_MACRO,
-	           {ddoc::Doc()
-	                .Describe("Recomputes the statistics compute_transactional_embeddings normalises with: one row per feature it reads (positions 0-29 from extract_ts_features, 92-97 from compute_domain_specific_statistics), mean and standard deviation over the finite values. Store them: INSERT OR REPLACE INTO transactional_embedding_statistics SELECT *, now(), 1 FROM recompute_embedding_statistics(). 'time_window_days' is the historical window and 'min_observations' the minimum movements a material needs. Needs anofox_forecast.")
-	                .Example("SELECT * FROM recompute_embedding_statistics(time_window_days := 365, min_observations := 3)")});
-	reg.RegisterTableMacro(COMPUTE_DOMAIN_SPECIFIC_STATISTICS_MACRO,
-	           {ddoc::Doc()
-	                .Describe("Statistics of the six ERP features of the transactional embedding (positions 92-97): share of movement type 261, share of reversals (262, 602), weekend share, weekday concentration, lifecycle trend strength and growth. Counts movements of either sign; movement_type is optional (shares 0 without it). Part of recompute_embedding_statistics. Needs anofox_forecast for the lifecycle features.")
-	                .Example("SELECT * FROM compute_domain_specific_statistics(movements_table := 'goods_movements')")});
+	const vector<string> categories {"similarity", "embeddings"};
+	RegisterCoverageTableFunction(
+	    loader, "extract_ts_features", {}, {}, ExtractTsFeaturesBindReplace,
+	    {{"movements_table", LogicalType::VARCHAR},
+	     {"time_window_days", LogicalType::BIGINT},
+	     {"min_observations", LogicalType::BIGINT},
+	     {"batch_size", LogicalType::BIGINT},
+	     {"batch_offset", LogicalType::BIGINT}},
+	    "The 30 time-series features of the transactional embedding per material, from anofox_forecast's "
+	    "anofox_fcst_ts_features_agg over the weekly series of positive quantities (zero-filled between the first and "
+	    "last week in the window). Returns (material_id, features STRUCT) with stable field names; NaN and infinite "
+	    "values (short histories) are NULL. A material needs min_observations movements. 'batch_size' and "
+	    "'batch_offset' page through large material sets; NULL batch_size means all of them. Needs anofox_forecast "
+	    "(INSTALL/LOAD anofox_forecast FROM community).",
+	    {"SELECT * FROM extract_ts_features(movements_table := 'goods_movements', time_window_days := 365)"},
+	    categories);
+	RegisterCoverageTableFunction(
+	    loader, "recompute_embedding_statistics", {}, {}, RecomputeEmbeddingStatisticsBindReplace,
+	    {{"time_window_days", LogicalType::BIGINT},
+	     {"min_observations", LogicalType::BIGINT},
+	     {"movements_table", LogicalType::VARCHAR}},
+	    "Recomputes the statistics compute_transactional_embeddings normalises with: one row per feature it reads "
+	    "(positions 0-29 from extract_ts_features, 92-97 from compute_domain_specific_statistics), mean and standard "
+	    "deviation over the finite values. Store them: INSERT OR REPLACE INTO transactional_embedding_statistics "
+	    "SELECT *, now(), 1 FROM recompute_embedding_statistics(). 'time_window_days' is the historical window and "
+	    "'min_observations' the minimum movements a material needs. Needs anofox_forecast.",
+	    {"SELECT * FROM recompute_embedding_statistics(time_window_days := 365, min_observations := 3)"}, categories);
+	RegisterCoverageTableFunction(
+	    loader, "compute_domain_specific_statistics", {}, {}, ComputeDomainSpecificStatisticsBindReplace,
+	    {{"movements_table", LogicalType::VARCHAR},
+	     {"time_window_days", LogicalType::BIGINT},
+	     {"min_observations", LogicalType::BIGINT}},
+	    "Statistics of the six ERP features of the transactional embedding (positions 92-97): share of movement type "
+	    "261, share of reversals (262, 602), weekend share, weekday concentration, lifecycle trend strength and "
+	    "growth. Counts movements of either sign; movement_type is optional (shares 0 without it). Part of "
+	    "recompute_embedding_statistics. Needs anofox_forecast for the lifecycle features.",
+	    {"SELECT * FROM compute_domain_specific_statistics(movements_table := 'goods_movements')"}, categories);
 }
 
 } // namespace anofox

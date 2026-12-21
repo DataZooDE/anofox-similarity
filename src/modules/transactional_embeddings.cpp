@@ -51,6 +51,37 @@ void RegisterCheckAnofoxForecastMacro(ExtensionLoader &loader) {
 	                .Example("SELECT check_anofox_forecast_available()")}, {"similarity", "embeddings"});
 }
 
+void EnsureAnofoxForecastLoaded(ClientContext &context, const string &fn_name) {
+	// Fail fast, with an actionable message, when the anofox-forecast dependency is missing.
+	// Without this guard the inner extract_ts_features() call resolves anofox_fcst_ts_features_agg()
+	// at bind time and raises a cryptic Catalog Error, contradicting the documented graceful
+	// degradation. We check the catalog directly through a fresh connection.
+	Connection dep_con(*context.db);
+	auto count = [&](const string &q) -> int64_t {
+		auto r = dep_con.Query(q);
+		if (!r || r->HasError()) {
+			return 0;
+		}
+		auto chunk = r->Fetch();
+		if (!chunk || chunk->size() == 0 || chunk->GetValue(0, 0).IsNull()) {
+			return 0;
+		}
+		return chunk->GetValue(0, 0).GetValue<int64_t>();
+	};
+	if (count("SELECT COUNT(*) FROM duckdb_functions() WHERE function_name = 'anofox_fcst_ts_features_agg'") == 0) {
+		if (count("SELECT COUNT(*) FROM duckdb_extensions() WHERE extension_name = 'anofox_forecast' AND loaded") > 0) {
+			throw BinderException(
+			    "%s needs the aggregate anofox_fcst_ts_features_agg, which the loaded "
+			    "anofox_forecast does not have. Update it: FORCE INSTALL anofox_forecast FROM community; then "
+			    "restart and LOAD anofox_forecast;",
+			    fn_name);
+		}
+		throw BinderException("%s needs the anofox_forecast extension, which is not "
+		                      "loaded. Install and load it: INSTALL anofox_forecast FROM community; LOAD anofox_forecast;",
+		                      fn_name);
+	}
+}
+
 //------------------------------------------------------------------------------
 // compute_transactional_embeddings TableFunction
 //------------------------------------------------------------------------------
@@ -86,34 +117,7 @@ static unique_ptr<TableRef> ComputeTransactionalEmbeddingsBindReplace(ClientCont
 	ValidateDateColumn(context, movements_table, "movement_date", "movements_table");
 	ValidateNumericColumn(context, movements_table, "quantity", "movements_table");
 
-	// Fail fast, with an actionable message, when the anofox-forecast dependency is missing.
-	// Without this guard the inner extract_ts_features() call resolves anofox_fcst_ts_features_agg()
-	// at bind time and raises a cryptic Catalog Error, contradicting the documented graceful
-	// degradation. We check the catalog directly through a fresh connection.
-	{
-		Connection dep_con(*context.db);
-		auto count = [&](const string &q) -> int64_t {
-			auto r = dep_con.Query(q);
-			if (!r || r->HasError()) {
-				return 0;
-			}
-			auto chunk = r->Fetch();
-			if (!chunk || chunk->size() == 0 || chunk->GetValue(0, 0).IsNull()) {
-				return 0;
-			}
-			return chunk->GetValue(0, 0).GetValue<int64_t>();
-		};
-		if (count("SELECT COUNT(*) FROM duckdb_functions() WHERE function_name = 'anofox_fcst_ts_features_agg'") == 0) {
-			if (count("SELECT COUNT(*) FROM duckdb_extensions() WHERE extension_name = 'anofox_forecast' AND loaded") > 0) {
-				throw BinderException(
-				    "compute_transactional_embeddings needs the aggregate anofox_fcst_ts_features_agg, which the loaded "
-				    "anofox_forecast does not have. Update it: FORCE INSTALL anofox_forecast FROM community; then "
-				    "restart and LOAD anofox_forecast;");
-			}
-			throw BinderException("compute_transactional_embeddings needs the anofox_forecast extension, which is not "
-			                      "loaded. Install and load it: INSTALL anofox_forecast FROM community; LOAD anofox_forecast;");
-		}
-	}
+	EnsureAnofoxForecastLoaded(context, "compute_transactional_embeddings");
 
 	// movement_type is optional: use it when the column exists, otherwise substitute NULL so the
 	// movement-type ERP features (indices 92-97) degrade to 0 instead of failing to bind.
@@ -154,7 +158,7 @@ static unique_ptr<TableRef> ComputeTransactionalEmbeddingsBindReplace(ClientCont
 		),
 		filtered_materials AS (
 			SELECT DISTINCT material_id
-			FROM filter_recent_movements('%s', %lld, 0)
+			FROM filter_recent_movements(%s, %lld, 0)
 			ORDER BY material_id
 			LIMIT CASE WHEN %s IS NOT NULL THEN %s ELSE NULL END
 			OFFSET CASE WHEN %s IS NOT NULL THEN %lld ELSE 0 END
@@ -165,11 +169,11 @@ static unique_ptr<TableRef> ComputeTransactionalEmbeddingsBindReplace(ClientCont
 				NULL::INTEGER AS num_observations,
 				features
 			FROM extract_ts_features(
-				'%s',
-				%lld,
-				3,
-				%s,
-				%lld
+				movements_table := %s,
+				time_window_days := %lld,
+				min_observations := 3,
+				batch_size := %s,
+				batch_offset := %lld
 			)
 			WHERE (SELECT valid FROM validated LIMIT 1)
 		),
@@ -220,9 +224,9 @@ static unique_ptr<TableRef> ComputeTransactionalEmbeddingsBindReplace(ClientCont
 			FROM (
 				-- movements of either sign (a reversal signed by SHKZG is negative), as in the statistics
 				SELECT material_id, movement_date, TRIM((%s)::VARCHAR) AS movement_type
-				FROM query_table('%s')
+				FROM %s
 				WHERE movement_date IS NOT NULL AND quantity IS NOT NULL AND quantity <> 0
-				  AND movement_date >= (SELECT MAX(movement_date) FROM query_table('%s'))
+				  AND movement_date >= (SELECT MAX(movement_date) FROM %s)
 				                       - (INTERVAL '1 day' * %lld)
 			) gm
 			INNER JOIN filtered_materials fm ON gm.material_id = fm.material_id
@@ -330,9 +334,11 @@ static unique_ptr<TableRef> ComputeTransactionalEmbeddingsBindReplace(ClientCont
 			transactional_embedding
 		FROM normalized_embedding_vectors
 	)",
-	                                movements_table, time_window_days, batch_size, batch_size, batch_size, batch_offset,
-	                                movements_table, time_window_days, batch_size, batch_offset, movement_type_expr,
-	                                movements_table, movements_table, time_window_days);
+	                                QuoteSQLStringLiteral(movements_table), time_window_days, batch_size, batch_size,
+	                                batch_size, batch_offset, QuoteSQLStringLiteral(movements_table), time_window_days,
+	                                batch_size, batch_offset, movement_type_expr,
+	                                FormatSQLIdentifierPath(movements_table),
+	                                FormatSQLIdentifierPath(movements_table), time_window_days);
 
 	return ParseSubquery(sql, context, "Failed to parse compute_transactional_embeddings query");
 }

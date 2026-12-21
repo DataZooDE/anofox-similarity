@@ -36,60 +36,147 @@ inline string ValidateSQLIdentifierPath(const string &identifier, const string &
 		throw BinderException("%s must not be empty", param_name.c_str());
 	}
 
-	bool expect_segment_start = true;
-	for (auto ch : identifier) {
-		if (ch == '.') {
-			if (expect_segment_start) {
-				throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
-			}
-			expect_segment_start = true;
-			continue;
-		}
-
-		// Bytes with the high bit set are UTF-8 continuation/lead bytes of a non-ASCII identifier
-		// (e.g. an emoji or CJK table name). They are allowed because every SQL metacharacter that
-		// could enable injection (quote, semicolon, whitespace, parenthesis, dot) is ASCII < 0x80.
-		const bool is_utf8 = static_cast<unsigned char>(ch) >= 0x80;
-
-		if (expect_segment_start) {
-			if (!(std::isalpha(static_cast<unsigned char>(ch)) || ch == '_' || is_utf8)) {
-				throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
-			}
-			expect_segment_start = false;
-			continue;
-		}
-
-		if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || is_utf8)) {
+	size_t i = 0;
+	const size_t n = identifier.size();
+	size_t segments = 0;
+	while (true) {
+		if (i >= n || segments >= 3) {
 			throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
 		}
-	}
 
-	if (expect_segment_start) {
-		throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+		if (identifier[i] == '"') {
+			i++; // skip opening quote
+			size_t content_len = 0;
+			bool closed = false;
+			while (i < n) {
+				const char ch = identifier[i];
+				if (ch == '\0') {
+					throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+				}
+				if (ch == '"') {
+					if (i + 1 < n && identifier[i + 1] == '"') {
+						content_len++;
+						i += 2;
+						continue;
+					}
+					closed = true;
+					i++; // skip closing quote
+					break;
+				}
+				content_len++;
+				i++;
+			}
+			if (!closed || content_len == 0) {
+				throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+			}
+			segments++;
+		} else {
+			// Bytes with the high bit set are UTF-8 continuation/lead bytes of a non-ASCII identifier
+			// (e.g. an emoji or CJK table name). They are allowed because every SQL metacharacter that
+			// could enable injection (quote, semicolon, whitespace, parenthesis, dot) is ASCII < 0x80.
+			const size_t seg_start = i;
+			while (i < n && identifier[i] != '.') {
+				const char ch = identifier[i];
+				const bool is_utf8 = static_cast<unsigned char>(ch) >= 0x80;
+				if (i == seg_start) {
+					if (!(std::isalpha(static_cast<unsigned char>(ch)) || ch == '_' || is_utf8)) {
+						throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+					}
+				} else {
+					if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || is_utf8)) {
+						throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+					}
+				}
+				i++;
+			}
+			if (i == seg_start) {
+				throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+			}
+			segments++;
+		}
+
+		if (i == n) {
+			break;
+		}
+		if (identifier[i] != '.') {
+			throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+		}
+		i++; // skip '.'
+		if (i == n) {
+			throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), identifier.c_str());
+		}
 	}
 
 	return identifier;
 }
 
-//! Validate that a (possibly qualified) table exists with the columns a
-//! table-name parameter requires, so users get "bom_table 'x' is missing
-//! column parent_id" instead of a cryptic binder error from the internal
-//! SQL. Non-table entries (views, CTE-provided relations) are left to the
-
-//! The 1-3 segments of a pre-validated, dot-separated identifier path.
+//! The 1-3 unescaped segments of a dot-separated (optionally double-quoted) identifier path.
 inline vector<string> SplitIdentifierPath(const string &path) {
 	vector<string> parts;
-	string current;
-	for (auto ch : path) {
-		if (ch == '.') {
-			parts.push_back(current);
-			current.clear();
+	size_t i = 0;
+	const size_t n = path.size();
+	while (i < n) {
+		string current;
+		if (path[i] == '"') {
+			i++; // skip opening quote
+			while (i < n) {
+				if (path[i] == '"') {
+					if (i + 1 < n && path[i + 1] == '"') {
+						current += '"';
+						i += 2;
+						continue;
+					}
+					i++; // skip closing quote
+					break;
+				}
+				current += path[i];
+				i++;
+			}
 		} else {
-			current += ch;
+			while (i < n && path[i] != '.') {
+				current += path[i];
+				i++;
+			}
+		}
+		parts.push_back(std::move(current));
+		if (i < n && path[i] == '.') {
+			i++; // skip '.'
+			if (i == n) {
+				parts.emplace_back();
+			}
 		}
 	}
-	parts.push_back(current);
+	if (parts.empty()) {
+		parts.emplace_back();
+	}
 	return parts;
+}
+
+//! Formats an identifier path with every segment double-quoted and joined by '.'.
+inline string FormatSQLIdentifierPath(const string &path) {
+	auto parts = SplitIdentifierPath(path);
+	string out;
+	for (size_t i = 0; i < parts.size(); i++) {
+		if (i > 0) {
+			out += ".";
+		}
+		out += '"';
+		for (auto ch : parts[i]) {
+			if (ch == '"') {
+				out += "\"\"";
+			} else {
+				out += ch;
+			}
+		}
+		out += '"';
+	}
+	return out;
+}
+
+//! Unquotes a single (optionally double-quoted) identifier segment for catalog lookups.
+inline string UnquoteSingleIdentifier(const string &col) {
+	auto parts = SplitIdentifierPath(col);
+	return parts.size() == 1 ? parts[0] : col;
 }
 
 //! Look up a table or view by a (possibly qualified) path as the binder does: a two-part
@@ -153,7 +240,7 @@ inline void ValidateTableColumns(ClientContext &context, const string &table_pat
 	auto &table_entry = entry->Cast<TableCatalogEntry>();
 	string missing;
 	for (auto &column : required) {
-		if (!table_entry.ColumnExists(duckdb_compat::Ident(column))) {
+		if (!table_entry.ColumnExists(duckdb_compat::Ident(UnquoteSingleIdentifier(column)))) {
 			if (!missing.empty()) {
 				missing += ", ";
 			}
@@ -176,9 +263,10 @@ inline void ValidateTableColumns(ClientContext &context, const string &table_pat
 //! Whether a (possibly qualified) table has a column. Relations that are not tables
 //! (views, unresolvable paths) report true and leave the check to the inner query.
 inline bool TableHasColumn(ClientContext &context, const string &table_path, const string &column) {
+	auto unquoted = UnquoteSingleIdentifier(column);
 	auto entry = LookupRelation(context, table_path, CatalogType::TABLE_ENTRY);
 	if (entry) {
-		return entry->Cast<TableCatalogEntry>().ColumnExists(duckdb_compat::Ident(column));
+		return entry->Cast<TableCatalogEntry>().ColumnExists(duckdb_compat::Ident(unquoted));
 	}
 	// a view: compare against its column names (or aliases)
 	try {
@@ -193,7 +281,7 @@ inline bool TableHasColumn(ClientContext &context, const string &table_path, con
 			for (idx_t i = 0; i < info->names.size(); i++) {
 				const string &name = i < v.aliases.size() ? static_cast<const string &>(v.aliases[i])
 				                                          : static_cast<const string &>(info->names[i]);
-				if (StringUtil::CIEquals(name, column)) {
+				if (StringUtil::CIEquals(name, unquoted)) {
 					return true;
 				}
 			}
@@ -206,13 +294,14 @@ inline bool TableHasColumn(ClientContext &context, const string &table_path, con
 
 //! The type of a table's or view's column; false when it cannot be determined.
 inline bool RelationColumnType(ClientContext &context, const string &path, const string &column, LogicalType &type) {
+	auto unquoted = UnquoteSingleIdentifier(column);
 	auto entry = LookupRelation(context, path, CatalogType::TABLE_ENTRY);
 	if (entry) {
 		auto &table = entry->Cast<TableCatalogEntry>();
-		if (!table.ColumnExists(duckdb_compat::Ident(column))) {
+		if (!table.ColumnExists(duckdb_compat::Ident(unquoted))) {
 			return false;
 		}
-		type = table.GetColumn(duckdb_compat::Ident(column)).Type();
+		type = table.GetColumn(duckdb_compat::Ident(unquoted)).Type();
 		return true;
 	}
 	try {
@@ -229,7 +318,7 @@ inline bool RelationColumnType(ClientContext &context, const string &path, const
 		for (idx_t i = 0; i < info->names.size() && i < info->types.size(); i++) {
 			const string &name = i < v.aliases.size() ? static_cast<const string &>(v.aliases[i])
 			                                          : static_cast<const string &>(info->names[i]);
-			if (StringUtil::CIEquals(name, column)) {
+			if (StringUtil::CIEquals(name, unquoted)) {
 				type = info->types[i];
 				return true;
 			}

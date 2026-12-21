@@ -37,6 +37,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
+#include <cctype>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -63,16 +64,51 @@ string QuoteIdent(const string &s) {
 	return "\"" + StringUtil::Replace(s, "\"", "\"\"") + "\"";
 }
 
-string QualifiedNameToString(const QualifiedName &qn) {
+bool IsPlainUnquotedIdentifier(const string &s) {
+	if (s.empty()) {
+		return false;
+	}
+	for (size_t i = 0; i < s.size(); i++) {
+		const unsigned char ch = static_cast<unsigned char>(s[i]);
+		const bool is_utf8 = ch >= 0x80;
+		if (i == 0) {
+			if (!(std::isalpha(ch) || ch == '_' || is_utf8)) {
+				return false;
+			}
+		} else {
+			if (!(std::isalnum(ch) || ch == '_' || is_utf8)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+string FormatIdentifierSegment(const string &s) {
+	return IsPlainUnquotedIdentifier(s) ? s : QuoteIdent(s);
+}
+
+string FormatIdentifierPathFromParts(const vector<string> &parts) {
 	string out;
+	for (size_t i = 0; i < parts.size(); i++) {
+		if (i > 0) {
+			out += ".";
+		}
+		out += FormatIdentifierSegment(parts[i]);
+	}
+	return out;
+}
+
+string QualifiedNameToString(const QualifiedName &qn) {
+	vector<string> parts;
 	if (!qn.Catalog().empty()) {
-		out += IdStr(qn.Catalog()) + ".";
+		parts.push_back(IdStr(qn.Catalog()));
 	}
 	if (!qn.Schema().empty()) {
-		out += IdStr(qn.Schema()) + ".";
+		parts.push_back(IdStr(qn.Schema()));
 	}
-	out += IdStr(qn.Name());
-	return out;
+	parts.push_back(IdStr(qn.Name()));
+	return FormatIdentifierPathFromParts(parts);
 }
 
 string QuoteQualifiedTable(const QualifiedName &qn) {
@@ -98,29 +134,10 @@ string QuoteQualifiedFromParts(const vector<string> &parts) {
 	return out;
 }
 
-void SplitTableAndColumn(const QualifiedName &qn, string &table_str_out, string &table_sql_out, string &col_out,
-                         const char *ctx) {
-	vector<string> parts;
-	if (!qn.Catalog().empty()) {
-		parts.push_back(IdStr(qn.Catalog()));
-	}
-	if (!qn.Schema().empty()) {
-		parts.push_back(IdStr(qn.Schema()));
-	}
-	parts.push_back(IdStr(qn.Name()));
-	if (parts.size() < 2) {
-		throw ParserException("%s: expected <table>.<column>, got '%s'", ctx, QualifiedNameToString(qn));
-	}
-	col_out = parts.back();
-	parts.pop_back();
-	table_str_out = StringUtil::Join(parts, ".");
-	table_sql_out = QuoteQualifiedFromParts(parts);
-}
-
 ParseResult &UnwrapNode(ParseResult &pr) {
 	ParseResult *cur = &pr;
 	while (true) {
-		if (cur->Name() == "Expression" || cur->Name() == "BaseExpression") {
+		if (cur->Name() == "Expression" || cur->Name() == "BaseExpression" || cur->Name() == "PrefixExpression") {
 			break;
 		}
 		if (cur->type == ParseResultType::CHOICE) {
@@ -137,6 +154,32 @@ ParseResult &UnwrapNode(ParseResult &pr) {
 		break;
 	}
 	return *cur;
+}
+
+void SplitTableColRef(PEGTransformer &transformer, ParseResult &pr, string &table_str_out, string &table_sql_out,
+                      string &col_str_out, string &col_sql_out, const char *ctx) {
+	auto &ref_lp = UnwrapNode(pr).Cast<ListParseResult>();
+	vector<string> parts;
+	parts.push_back(IdStr(transformer.Transform<Identifier>(ref_lp, 0)));
+	auto &segs_opt = ref_lp.Child<OptionalParseResult>(1);
+	if (segs_opt.HasResult()) {
+		for (auto &seg_ref : segs_opt.GetResult().Cast<RepeatParseResult>().GetChildren()) {
+			auto &seg_lp = UnwrapNode(seg_ref.get()).Cast<ListParseResult>();
+			parts.push_back(transformer.Transform<string>(seg_lp, 1));
+		}
+	}
+	if (parts.size() < 2) {
+		throw ParserException("%s: expected <table>.<column>, got '%s'", ctx, FormatIdentifierPathFromParts(parts));
+	}
+	if (parts.size() > 4) {
+		throw ParserException("%s: too many identifier parts (expected at most catalog.schema.table.column)", ctx);
+	}
+	const string col = parts.back();
+	parts.pop_back();
+	table_str_out = FormatIdentifierPathFromParts(parts);
+	table_sql_out = QuoteQualifiedFromParts(parts);
+	col_str_out = FormatIdentifierSegment(col);
+	col_sql_out = QuoteIdent(col);
 }
 
 ParseResult &UnwrapToParens(ParseResult &pr) {
@@ -387,7 +430,7 @@ vector<string> TransformIdentListFromParens(PEGTransformer &transformer, ParseRe
 	vector<string> out;
 	out.reserve(prs.size());
 	for (auto &pr : prs) {
-		out.push_back(IdStr(transformer.Transform<Identifier>(pr.get())));
+		out.push_back(FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(pr.get()))));
 	}
 	return out;
 }
@@ -417,8 +460,8 @@ ColMapping ParseEntityColMapping(PEGTransformer &transformer, OptionalParseResul
 	}
 	m.present = true;
 	auto &inner = PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(opt.GetResult())).Cast<ListParseResult>();
-	m.entity_col = IdStr(transformer.Transform<Identifier>(inner, 0));
-	m.feature_col = IdStr(transformer.Transform<Identifier>(inner, 2));
+	m.entity_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 0)));
+	m.feature_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 2)));
 	auto &tail_opt = inner.Child<OptionalParseResult>(3);
 	if (tail_opt.HasResult()) {
 		auto &tail_list = UnwrapNode(tail_opt.GetResult()).Cast<ListParseResult>();
@@ -429,7 +472,7 @@ ColMapping ParseEntityColMapping(PEGTransformer &transformer, OptionalParseResul
 		} else {
 			m.has_weight = true;
 			auto &w_list = mode_node.Cast<ListParseResult>();
-			m.weight_col = IdStr(transformer.Transform<Identifier>(w_list, 1));
+			m.weight_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(w_list, 1)));
 		}
 	}
 	return m;
@@ -520,16 +563,16 @@ TreeTableClause ParseTreeTableClause(PEGTransformer &transformer, ParseResult &l
 }
 
 void ResolveAasFromTarget(PEGTransformer &transformer, ListParseResult &lp, idx_t start_idx, bool is_glob,
-                          string &from_sql, string &col_name, const char *ctx) {
+                          string &from_sql, string &col_sql, const char *ctx) {
 	if (!is_glob) {
-		auto qn = transformer.Transform<QualifiedName>(lp, start_idx + 1);
 		string tbl_str;
-		SplitTableAndColumn(qn, tbl_str, from_sql, col_name, ctx);
+		string col_str;
+		SplitTableColRef(transformer, lp.GetChild(start_idx + 1), tbl_str, from_sql, col_str, col_sql, ctx);
 		return;
 	}
 	auto expr = transformer.Transform<unique_ptr<ParsedExpression>>(lp, start_idx);
 	from_sql = "read_blob(" + expr->ToString() + ")";
-	col_name = "content";
+	col_sql = "content";
 }
 
 void CheckNoDuplicateClause(bool &flag, const char *clause_name, const char *stmt_name) {
@@ -1970,15 +2013,15 @@ unique_ptr<SelectStatement> BuildSimilarityTreesFromJsonStmt(PEGTransformer &tra
 	auto &lp = parse_result.Cast<ListParseResult>();
 	const bool is_sql = lp.Child<OptionalParseResult>(2).HasResult();
 	string tbl_sql;
-	string col_name;
+	string col_sql;
 	if (is_glob) {
 		const string glob = transformer.Transform<string>(lp, 5);
 		tbl_sql = "read_text(" + QuoteLiteral(glob) + ")";
-		col_name = "content";
+		col_sql = "content";
 	} else {
-		auto qn = transformer.Transform<QualifiedName>(lp, 5);
 		string tbl_str;
-		SplitTableAndColumn(qn, tbl_str, tbl_sql, col_name, "SIMILARITY TREES FROM JSON");
+		string col_str;
+		SplitTableColRef(transformer, lp.GetChild(5), tbl_str, tbl_sql, col_str, col_sql, "SIMILARITY TREES FROM JSON");
 	}
 
 	string id_sql;
@@ -2010,7 +2053,7 @@ unique_ptr<SelectStatement> BuildSimilarityTreesFromJsonStmt(PEGTransformer &tra
 		as_mode = ExtractFirstToken(UnwrapNode(as_opt.GetResult()).Cast<ListParseResult>().GetChild(1));
 	}
 
-	string call_sql = "tree_from_json(" + QuoteIdent(col_name);
+	string call_sql = "tree_from_json(" + col_sql;
 	if (!units_sql.empty()) {
 		call_sql += ", " + (id_sql.empty() ? "NULL" : id_sql);
 		call_sql += ", " + (lang_sql.empty() ? "NULL" : lang_sql);
@@ -2106,15 +2149,15 @@ arena_ptr<TransformResultValue> TransformSimilarityFloorAtomExpr(PEGTransformer 
                                                                  ParseResult &parse_result) {
 	auto &lp = parse_result.Cast<ListParseResult>();
 	const bool is_sql = lp.Child<OptionalParseResult>(2).HasResult();
-	auto qn = transformer.Transform<QualifiedName>(lp, 4);
 	string tbl_str;
 	string tbl_sql;
-	string col_name;
-	SplitTableAndColumn(qn, tbl_str, tbl_sql, col_name, "SIMILARITY FLOOR ON");
+	string col_str;
+	string col_sql;
+	SplitTableColRef(transformer, lp.GetChild(4), tbl_str, tbl_sql, col_str, col_sql, "SIMILARITY FLOOR ON");
 
 	vector<FunctionArgument> args;
 	args.emplace_back(ConstantExpression::String(tbl_str));
-	args.emplace_back(ConstantExpression::String(col_name));
+	args.emplace_back(ConstantExpression::String(col_str));
 	AppendArgs(args, TransformOptWithOptions(transformer, lp.Child<OptionalParseResult>(5)));
 	return transformer.MakeResult<unique_ptr<SelectStatement>>(
 	    MakeTableFunctionSelect("cosine_floor", std::move(args), is_sql));
@@ -2273,7 +2316,7 @@ arena_ptr<TransformResultValue> TransformSimilarityEvalBootstrapExpr(PEGTransfor
 	const bool is_sql = lp.Child<OptionalParseResult>(2).HasResult();
 	vector<FunctionArgument> args;
 	args.emplace_back(ConstantExpression::String(MakeQualifiedNameSql(transformer, lp.GetChild(4))));
-	args.emplace_back(ConstantExpression::String(IdStr(transformer.Transform<Identifier>(lp, 6))));
+	args.emplace_back(ConstantExpression::String(FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(lp, 6)))));
 	auto &metrics_opt = lp.Child<OptionalParseResult>(7);
 	if (metrics_opt.HasResult()) {
 		auto metrics = TransformIdentListFromParens(transformer, UnwrapNode(metrics_opt.GetResult()).Cast<ListParseResult>().GetChild(1));
@@ -2406,12 +2449,12 @@ arena_ptr<TransformResultValue> TransformSimilarityClusterAtomExpr(PEGTransforme
 	if (cols_opt.HasResult()) {
 		auto &inner =
 		    PEGTransformerFactory::ExtractResultFromParens(UnwrapToParens(cols_opt.GetResult())).Cast<ListParseResult>();
-		left_col = IdStr(transformer.Transform<Identifier>(inner, 0));
-		right_col = IdStr(transformer.Transform<Identifier>(inner, 2));
+		left_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 0)));
+		right_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(inner, 2)));
 		auto &sc_opt = inner.Child<OptionalParseResult>(3);
 		if (sc_opt.HasResult()) {
 			auto &sp = UnwrapNode(sc_opt.GetResult()).Cast<ListParseResult>();
-			score_col = IdStr(transformer.Transform<Identifier>(sp, 2));
+			score_col = FormatIdentifierSegment(IdStr(transformer.Transform<Identifier>(sp, 2)));
 		}
 	}
 	auto &th_opt = lp.Child<OptionalParseResult>(5);
@@ -2465,8 +2508,8 @@ unique_ptr<SelectStatement> BuildSimilarityAasTreesStmt(PEGTransformer &transfor
 	const bool is_sql = lp.Child<OptionalParseResult>(2).HasResult();
 	const idx_t opt_idx = is_glob ? 6 : 7;
 	string from_sql;
-	string col_name;
-	ResolveAasFromTarget(transformer, lp, 5, is_glob, from_sql, col_name, "AAS TREES FROM");
+	string col_sql;
+	ResolveAasFromTarget(transformer, lp, 5, is_glob, from_sql, col_sql, "AAS TREES FROM");
 
 	string id_sql;
 	string units_sql;
@@ -2478,7 +2521,7 @@ unique_ptr<SelectStatement> BuildSimilarityAasTreesStmt(PEGTransformer &transfor
 		as_mode = ExtractFirstToken(UnwrapNode(as_opt.GetResult()).Cast<ListParseResult>().GetChild(1));
 	}
 
-	string call_sql = "aas_to_trees(" + (is_glob ? "content" : QuoteIdent(col_name));
+	string call_sql = "aas_to_trees(" + col_sql;
 	if (!units_sql.empty()) {
 		call_sql += ", " + (id_sql.empty() ? "NULL" : id_sql) + ", " + units_sql;
 	} else if (!id_sql.empty()) {
@@ -2507,8 +2550,8 @@ unique_ptr<SelectStatement> BuildSimilarityAasIssuesOrQualityStmt(PEGTransformer
 	const bool is_issues = (verb == "ISSUES");
 	const idx_t opt_idx = is_glob ? 6 : 7;
 	string from_sql;
-	string col_name;
-	ResolveAasFromTarget(transformer, lp, 5, is_glob, from_sql, col_name,
+	string col_sql;
+	ResolveAasFromTarget(transformer, lp, 5, is_glob, from_sql, col_sql,
 	                     is_issues ? "AAS ISSUES FROM" : "AAS QUALITY FROM");
 
 	string id_sql;
@@ -2516,7 +2559,7 @@ unique_ptr<SelectStatement> BuildSimilarityAasIssuesOrQualityStmt(PEGTransformer
 	ParseAasFileOpts(transformer, lp.Child<OptionalParseResult>(opt_idx), is_issues, id_sql, units_sql,
 	                 is_issues ? "AAS ISSUES" : "AAS QUALITY");
 
-	string call_sql = (is_issues ? "aas_issues(" : "aas_quality(") + (is_glob ? "content" : QuoteIdent(col_name));
+	string call_sql = (is_issues ? "aas_issues(" : "aas_quality(") + col_sql;
 	if (is_issues) {
 		if (!units_sql.empty()) {
 			call_sql += ", " + (id_sql.empty() ? "NULL" : id_sql) + ", " + units_sql;
@@ -2556,10 +2599,9 @@ unique_ptr<SelectStatement> BuildSimilarityAasHierarchyStmt(PEGTransformer &tran
 	auto &lp = parse_result.Cast<ListParseResult>();
 	const bool is_sql = lp.Child<OptionalParseResult>(2).HasResult();
 	string from_sql;
-	string col_name;
-	ResolveAasFromTarget(transformer, lp, 5, is_glob, from_sql, col_name, "AAS HIERARCHY FROM");
-	const string sql = "SELECT unnest(aas_class_hierarchy(" + (is_glob ? "content" : QuoteIdent(col_name)) +
-	                   "), recursive := true) FROM " + from_sql;
+	string col_sql;
+	ResolveAasFromTarget(transformer, lp, 5, is_glob, from_sql, col_sql, "AAS HIERARCHY FROM");
+	const string sql = "SELECT unnest(aas_class_hierarchy(" + col_sql + "), recursive := true) FROM " + from_sql;
 	return MaybeWrapSql(ParseStandardSelect(sql), is_sql);
 }
 
@@ -2585,7 +2627,7 @@ arena_ptr<TransformResultValue> TransformSimilarityAasFindExpr(PEGTransformer &t
 	bool has_in = false;
 	bool has_with = false;
 	unique_ptr<ParsedExpression> lang_expr;
-	unique_ptr<ParsedExpression> units_expr;
+	string units_table_str;
 	string attrs_table;
 	vector<FunctionArgument> with_opts;
 	auto &opts_opt = lp.Child<OptionalParseResult>(7);
@@ -2598,7 +2640,7 @@ arena_ptr<TransformResultValue> TransformSimilarityAasFindExpr(PEGTransformer &t
 				lang_expr = transformer.Transform<unique_ptr<ParsedExpression>>(node, 1);
 			} else if (head == "UNITS") {
 				CheckNoDuplicateClause(has_units, "UNITS", "AAS FIND");
-				units_expr = WrapUnitsSubqueryExpr(transformer.Transform<QualifiedName>(node, 1));
+				units_table_str = MakeQualifiedNameSql(transformer, node.GetChild(1));
 			} else if (head == "IN") {
 				CheckNoDuplicateClause(has_in, "IN", "AAS FIND");
 				attrs_table = MakeQualifiedNameSql(transformer, node.GetChild(1));
@@ -2614,12 +2656,20 @@ arena_ptr<TransformResultValue> TransformSimilarityAasFindExpr(PEGTransformer &t
 	if ((has_lang || has_units) && !IsStringLiteral(*req_raw)) {
 		throw ParserException("AAS FIND: LANG / UNITS require a string literal after SATISFYING");
 	}
-	// Smart lowering #4: string literal auto-wraps in parse_quantity(..., lang, units)
-	auto req_expr = WrapQuantityIfLiteral(std::move(req_raw), std::move(lang_expr), std::move(units_expr));
 
 	vector<FunctionArgument> args;
 	args.emplace_back(std::move(key_expr));
-	args.emplace_back(std::move(req_expr));
+	if (has_units) {
+		args.emplace_back(std::move(req_raw));
+		if (has_lang) {
+			args.push_back(NamedArg("lang", std::move(lang_expr)));
+		}
+		args.push_back(NamedStrArg("unit_table", units_table_str));
+	} else {
+		// Smart lowering #4: string literal auto-wraps in parse_quantity(..., lang)
+		auto req_expr = WrapQuantityIfLiteral(std::move(req_raw), std::move(lang_expr), nullptr);
+		args.emplace_back(std::move(req_expr));
+	}
 	if (has_in) {
 		args.push_back(NamedStrArg("attrs_table", attrs_table));
 	}
@@ -2770,7 +2820,9 @@ arena_ptr<TransformResultValue> TransformSimilarityErpSapMaterialsExpr(PEGTransf
 	vector<FunctionArgument> args;
 	args.emplace_back(ConstantExpression::String(MakeQualifiedNameSql(transformer, lp.GetChild(6))));
 	auto &desc_opt = lp.Child<OptionalParseResult>(7);
+	auto with_args = TransformOptWithOptions(transformer, lp.Child<OptionalParseResult>(8));
 	if (!desc_opt.HasResult()) {
+		AppendArgs(args, std::move(with_args));
 		return transformer.MakeResult<unique_ptr<SelectStatement>>(
 		    MakeTableFunctionSelect("sap_to_materials", std::move(args), is_sql));
 	}
@@ -2782,6 +2834,7 @@ arena_ptr<TransformResultValue> TransformSimilarityErpSapMaterialsExpr(PEGTransf
 		    "language",
 		    transformer.Transform<unique_ptr<ParsedExpression>>(UnwrapNode(lang_opt.GetResult()).Cast<ListParseResult>(), 1)));
 	}
+	AppendArgs(args, std::move(with_args));
 	return transformer.MakeResult<unique_ptr<SelectStatement>>(
 	    MakeTableFunctionSelect("sap_to_materials_with_desc", std::move(args), is_sql));
 }
@@ -3086,11 +3139,13 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 
 	// Shared contextual helpers (ZERO ReservedKeyword additions)
 	c.push_back(GrammarChange::AddRule("SimilaritySqlFlag <- 'SQL'"));
+	c.push_back(GrammarChange::AddRule("SimilarityTableColSeg <- '.' ColLabel"));
+	c.push_back(GrammarChange::AddRule("SimilarityTableColRef <- ColId SimilarityTableColSeg*"));
 	c.push_back(GrammarChange::AddRule("SimilarityWithOption <- ColLabelOrString ('=' / ':=') Expression",
 	                                   MakeFinalizeProcess<TransformSimilarityWithOptionExpr>));
 	c.push_back(GrammarChange::AddRule("SimilarityWithOptions <- 'WITH' Parens(List(SimilarityWithOption))"));
-	c.push_back(GrammarChange::AddRule("SimilarityTopClause <- 'TOP' BaseExpression"));
-	c.push_back(GrammarChange::AddRule("SimilarityDepthClause <- 'DEPTH' BaseExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityTopClause <- 'TOP' PrefixExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityDepthClause <- 'DEPTH' PrefixExpression"));
 	c.push_back(GrammarChange::AddRule("SimilarityInTableClause <- 'IN' QualifiedName"));
 	c.push_back(GrammarChange::AddRule("SimilarityMovementsClause <- 'MOVEMENTS' QualifiedName"));
 	c.push_back(GrammarChange::AddRule("SimilarityIdClause <- 'ID' BaseExpression"));
@@ -3112,7 +3167,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	c.push_back(
 	    GrammarChange::AddRule("SimilarityEntityColMap <- Parens(ColLabelOrString ',' ColLabelOrString SimilarityColMapTail?)"));
 
-	c.push_back(GrammarChange::AddRule("SimilarityTverskyParam <- ('ALPHA' / 'BETA') BaseExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityTverskyParam <- ('ALPHA' / 'BETA') PrefixExpression"));
 	c.push_back(GrammarChange::AddRule("SimilarityTverskyParams <- Parens(List(SimilarityTverskyParam))"));
 
 	c.push_back(GrammarChange::AddRule("SimilarityTreeAttrsOpt <- 'ATTRS' QualifiedName"));
@@ -3148,7 +3203,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	c.push_back(GrammarChange::AddRule("SimilarityScoreMetricMaxsim <- 'MAXSIM'"));
 	c.push_back(GrammarChange::AddRule("SimilarityScoreMetricBhattacharyya <- 'BHATTACHARYYA'"));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityScoreMetricCalibratedCosine <- 'CALIBRATED' 'COSINE' Parens('FLOOR' BaseExpression)"));
+	    "SimilarityScoreMetricCalibratedCosine <- 'CALIBRATED' 'COSINE' Parens('FLOOR' PrefixExpression)"));
 	c.push_back(GrammarChange::AddRule("SimilarityScoreMetricMinhash <- 'MINHASH'"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityScoreMetricCoverageKernel <- 'COVERAGE' 'KERNEL' SimilarityWithOptions?"));
@@ -3160,41 +3215,41 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    "SimilarityScoreMetricCoverageKernel"));
 
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityScoreExpr <- 'SIMILARITY' 'SCORE' BaseExpression 'AGAINST' BaseExpression 'USING' SimilarityScoreMetric",
+	    "SimilarityScoreExpr <- 'SIMILARITY' 'SCORE' PrefixExpression 'AGAINST' PrefixExpression 'USING' SimilarityScoreMetric",
 	    MakeFinalizeProcess<TransformSimilarityScoreExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityQuantityExpr <- 'SIMILARITY' 'QUANTITY' BaseExpression SimilarityQuantityOpt*",
+	    "SimilarityQuantityExpr <- 'SIMILARITY' 'QUANTITY' PrefixExpression SimilarityQuantityOpt*",
 	    MakeFinalizeProcess<TransformSimilarityQuantityExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityNormalizeExpr <- 'SIMILARITY' 'NORMALIZE' BaseExpression 'UNIT' BaseExpression SimilarityUnitsClause?",
+	    "SimilarityNormalizeExpr <- 'SIMILARITY' 'NORMALIZE' PrefixExpression 'UNIT' PrefixExpression SimilarityUnitsClause?",
 	    MakeFinalizeProcess<TransformSimilarityNormalizeExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilaritySatisfiesExpr <- 'SIMILARITY' 'SATISFIES' BaseExpression 'FOR' BaseExpression "
+	    "SimilaritySatisfiesExpr <- 'SIMILARITY' 'SATISFIES' PrefixExpression 'FOR' PrefixExpression "
 	    "SimilarityQuantityOpt* SimilarityWithOptions?",
 	    MakeFinalizeProcess<TransformSimilaritySatisfiesExpr>));
 	c.push_back(GrammarChange::AddRule("SimilarityCompatUsing <- 'USING' QualifiedName"));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityCompatExpr <- 'SIMILARITY' 'COMPAT' BaseExpression 'FOR' BaseExpression 'IN' BaseExpression "
+	    "SimilarityCompatExpr <- 'SIMILARITY' 'COMPAT' PrefixExpression 'FOR' PrefixExpression 'IN' PrefixExpression "
 	    "SimilarityCompatUsing?",
 	    MakeFinalizeProcess<TransformSimilarityCompatExpr>));
-	c.push_back(GrammarChange::AddRule("SimilarityMinhashSeedOpt <- ',' 'SEED' BaseExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityMinhashSeedOpt <- ',' 'SEED' PrefixExpression"));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityMinhashExpr <- 'SIMILARITY' 'MINHASH' BaseExpression Parens('HASHES' BaseExpression SimilarityMinhashSeedOpt?)",
+	    "SimilarityMinhashExpr <- 'SIMILARITY' 'MINHASH' PrefixExpression Parens('HASHES' PrefixExpression SimilarityMinhashSeedOpt?)",
 	    MakeFinalizeProcess<TransformSimilarityMinhashExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityLshBandsExpr <- 'SIMILARITY' 'LSH' 'BANDS' BaseExpression Parens('BANDS' BaseExpression)",
+	    "SimilarityLshBandsExpr <- 'SIMILARITY' 'LSH' 'BANDS' PrefixExpression Parens('BANDS' PrefixExpression)",
 	    MakeFinalizeProcess<TransformSimilarityLshBandsExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityTreeMultisetExpr <- 'SIMILARITY' 'TREE' 'MULTISET' BaseExpression",
+	    "SimilarityTreeMultisetExpr <- 'SIMILARITY' 'TREE' 'MULTISET' PrefixExpression",
 	    MakeFinalizeProcess<TransformSimilarityTreeMultisetExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityTreeFromJsonExpr <- 'SIMILARITY' 'TREE' 'FROM' 'JSON' BaseExpression SimilarityJsonTreeOpt*",
+	    "SimilarityTreeFromJsonExpr <- 'SIMILARITY' 'TREE' 'FROM' 'JSON' PrefixExpression SimilarityJsonTreeOpt*",
 	    MakeFinalizeProcess<TransformSimilarityTreeFromJsonExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityComponentsExpr <- 'SIMILARITY' 'COMPONENTS' BaseExpression",
+	    "SimilarityComponentsExpr <- 'SIMILARITY' 'COMPONENTS' PrefixExpression",
 	    MakeFinalizeProcess<TransformSimilarityComponentsExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityFuseField <- ('STRUCTURAL' / 'TEXTUAL' / 'TRANSACTIONAL') BaseExpression"));
+	    "SimilarityFuseField <- ('STRUCTURAL' / 'TEXTUAL' / 'TRANSACTIONAL') PrefixExpression"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityFuseExprPos <- 'SIMILARITY' 'FUSE' Parens(List(SimilarityFuseField)) 'WEIGHTS' Parens(List(Expression))",
 	    MakeFinalizeProcess<TransformSimilarityFusePosExpr>));
@@ -3262,7 +3317,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	//----------------------------------------------------------------------//
 	c.push_back(GrammarChange::AddRule("SimilaritySearchAlgoJaccard <- 'JACCARD'"));
 	c.push_back(GrammarChange::AddRule("SimilaritySearchAlgoContainment <- 'CONTAINMENT'"));
-	c.push_back(GrammarChange::AddRule("SimilaritySearchAlgoWl <- 'WL' 'KERNEL' Parens('DEPTH' BaseExpression)?"));
+	c.push_back(GrammarChange::AddRule("SimilaritySearchAlgoWl <- 'WL' 'KERNEL' Parens('DEPTH' PrefixExpression)?"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilaritySearchAlgo <- SimilaritySearchAlgoWl / SimilaritySearchAlgoContainment / SimilaritySearchAlgoJaccard"));
 
@@ -3333,8 +3388,8 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    "('MATERIALS' / 'HEADER' / 'COMPONENTS') SimilaritySourceClause?",
 	    MakeFinalizeProcess<TransformSimilarityBomConvertItemsExpr>));
 
-	c.push_back(GrammarChange::AddRule("SimilarityWindowClause <- 'WINDOW' BaseExpression 'DAYS'"));
-	c.push_back(GrammarChange::AddRule("SimilarityMinQtyClause <- 'MIN' 'QUANTITY' BaseExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityWindowClause <- 'WINDOW' PrefixExpression 'DAYS'"));
+	c.push_back(GrammarChange::AddRule("SimilarityMinQtyClause <- 'MIN' 'QUANTITY' PrefixExpression"));
 	c.push_back(GrammarChange::AddRule("SimilarityMovementsOpt <- SimilarityWindowClause / SimilarityMinQtyClause"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityMovementsAtom <- 'SIMILARITY' 'MOVEMENTS' SimilaritySqlFlag? 'FROM' QualifiedName "
@@ -3355,7 +3410,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    MakeFinalizeProcess<TransformSimilarityCoverEntityOrFeaturesExpr>));
 
 	c.push_back(GrammarChange::AddRule("SimilarityLshBandsOpt <- Parens('BANDS' QualifiedName)"));
-	c.push_back(GrammarChange::AddRule("SimilarityLshThresholdOpt <- Parens('THRESHOLD' BaseExpression)"));
+	c.push_back(GrammarChange::AddRule("SimilarityLshThresholdOpt <- Parens('THRESHOLD' PrefixExpression)"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityCoverLshUsing <- 'USING' 'LSH' ('CONTAINMENT' / 'JACCARD') SimilarityLshThresholdOpt?"));
 	c.push_back(GrammarChange::AddRule(
@@ -3374,7 +3429,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	c.push_back(GrammarChange::AddRule("SimilarityCoverLabelsClause <- 'LABELS' QualifiedName SimilarityCoverLabelsMode?"));
 	c.push_back(GrammarChange::AddRule("SimilarityCoverCatalogueClause <- 'CATALOGUE' QualifiedName"));
 	c.push_back(GrammarChange::AddRule("SimilarityCoverRulesClause <- 'RULES' QualifiedName"));
-	c.push_back(GrammarChange::AddRule("SimilarityCoverCreditOpt <- Parens('CREDIT' BaseExpression)"));
+	c.push_back(GrammarChange::AddRule("SimilarityCoverCreditOpt <- Parens('CREDIT' PrefixExpression)"));
 	c.push_back(
 	    GrammarChange::AddRule("SimilarityCoverHierarchyClause <- 'HIERARCHY' QualifiedName SimilarityCoverCreditOpt?"));
 	c.push_back(GrammarChange::AddRule("SimilarityCoverUsingClause <- 'USING' ('RECALL' / 'KERNEL' / 'TRACE' / 'GAPS')"));
@@ -3403,7 +3458,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    MakeFinalizeProcess<TransformSimilarityGapsListExpr>));
 
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityTreesFromJsonTable <- 'SIMILARITY' 'TREES' SimilaritySqlFlag? 'FROM' 'JSON' QualifiedName "
+	    "SimilarityTreesFromJsonTable <- 'SIMILARITY' 'TREES' SimilaritySqlFlag? 'FROM' 'JSON' SimilarityTableColRef "
 	    "SimilarityJsonTreeOpt* SimilarityTreeAsClause?",
 	    MakeFinalizeProcess<TransformSimilarityTreesFromJsonTableExpr>));
 	c.push_back(GrammarChange::AddRule(
@@ -3424,7 +3479,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    "QualifiedName SimilarityUsingMode? SimilarityTopClause? SimilarityWithOptions?",
 	    MakeFinalizeProcess<TransformSimilarityClassifyAtomExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityFloorAtom <- 'SIMILARITY' 'FLOOR' SimilaritySqlFlag? 'ON' QualifiedName SimilarityWithOptions?",
+	    "SimilarityFloorAtom <- 'SIMILARITY' 'FLOOR' SimilaritySqlFlag? 'ON' SimilarityTableColRef SimilarityWithOptions?",
 	    MakeFinalizeProcess<TransformSimilarityFloorAtomExpr>));
 	c.push_back(GrammarChange::AddRule("SimilarityOverridesClause <- 'OVERRIDES' QualifiedName"));
 	c.push_back(GrammarChange::AddRule(
@@ -3439,8 +3494,8 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    "SimilarityReviewApply <- 'SIMILARITY' 'REVIEW' SimilaritySqlFlag? 'APPLY' QualifiedName "
 	    "SimilarityReviewApplyTarget?",
 	    MakeFinalizeProcess<TransformSimilarityReviewApplyExpr>));
-	c.push_back(GrammarChange::AddRule("SimilarityThresholdClause <- 'THRESHOLD' BaseExpression"));
-	c.push_back(GrammarChange::AddRule("SimilarityShareClause <- 'SHARE' BaseExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityThresholdClause <- 'THRESHOLD' PrefixExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityShareClause <- 'SHARE' PrefixExpression"));
 	c.push_back(GrammarChange::AddRule("SimilarityTextsClause <- 'TEXTS' QualifiedName"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityReviewUncertainOpt <- SimilarityThresholdClause / SimilarityShareClause / SimilarityTextsClause / "
@@ -3462,8 +3517,8 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    "SimilarityEvalCalibration <- 'SIMILARITY' 'EVALUATE' SimilaritySqlFlag? 'CALIBRATION' QualifiedName 'AGAINST' "
 	    "QualifiedName SimilarityWithOptions?",
 	    MakeFinalizeProcess<TransformSimilarityEvalCalibrationExpr>));
-	c.push_back(GrammarChange::AddRule("SimilarityPrecisionClause <- 'PRECISION' BaseExpression"));
-	c.push_back(GrammarChange::AddRule("SimilarityGoodClause <- 'GOOD' BaseExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityPrecisionClause <- 'PRECISION' PrefixExpression"));
+	c.push_back(GrammarChange::AddRule("SimilarityGoodClause <- 'GOOD' PrefixExpression"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityEvalThresholdOpt <- SimilarityPrecisionClause / SimilarityGoodClause / SimilarityWithOptions"));
 	c.push_back(GrammarChange::AddRule(
@@ -3506,7 +3561,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    "SimilarityAasFileOpt* SimilarityTreeAsClause?",
 	    MakeFinalizeProcess<TransformSimilarityAasTreesGlobExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityAasTreesTable <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? 'TREES' 'FROM' 'TABLE' QualifiedName "
+	    "SimilarityAasTreesTable <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? 'TREES' 'FROM' 'TABLE' SimilarityTableColRef "
 	    "SimilarityAasFileOpt* SimilarityTreeAsClause?",
 	    MakeFinalizeProcess<TransformSimilarityAasTreesTableExpr>));
 	c.push_back(GrammarChange::AddRule(
@@ -3515,19 +3570,19 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	    MakeFinalizeProcess<TransformSimilarityAasIssuesOrQualityGlobExpr>));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityAasIssuesOrQualityTable <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? ('ISSUES' / 'QUALITY') 'FROM' "
-	    "'TABLE' QualifiedName SimilarityAasFileOpt*",
+	    "'TABLE' SimilarityTableColRef SimilarityAasFileOpt*",
 	    MakeFinalizeProcess<TransformSimilarityAasIssuesOrQualityTableExpr>));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityAasHierarchyGlob <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? 'HIERARCHY' 'FROM' BaseExpression",
 	    MakeFinalizeProcess<TransformSimilarityAasHierarchyGlobExpr>));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityAasHierarchyTable <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? 'HIERARCHY' 'FROM' 'TABLE' QualifiedName",
+	    "SimilarityAasHierarchyTable <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? 'HIERARCHY' 'FROM' 'TABLE' SimilarityTableColRef",
 	    MakeFinalizeProcess<TransformSimilarityAasHierarchyTableExpr>));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityAasFindOpt <- SimilarityLangClause / SimilarityUnitsClause / SimilarityInTableClause / "
 	    "SimilarityWithOptions"));
 	c.push_back(GrammarChange::AddRule(
-	    "SimilarityAasFind <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? 'FIND' BaseExpression 'SATISFYING' BaseExpression "
+	    "SimilarityAasFind <- 'SIMILARITY'? 'AAS' SimilaritySqlFlag? 'FIND' PrefixExpression 'SATISFYING' PrefixExpression "
 	    "SimilarityAasFindOpt*",
 	    MakeFinalizeProcess<TransformSimilarityAasFindExpr>));
 	c.push_back(GrammarChange::AddRule(
@@ -3565,7 +3620,7 @@ vector<GrammarChange> BuildSimilarityGrammarChanges() {
 	c.push_back(GrammarChange::AddRule("SimilaritySapDescOpt <- 'DESC' QualifiedName SimilarityLangClause?"));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityErpSapMaterials <- 'SIMILARITY' 'ERP' SimilaritySqlFlag? 'SAP' 'MATERIALS' 'FROM' QualifiedName "
-	    "SimilaritySapDescOpt?",
+	    "SimilaritySapDescOpt? SimilarityWithOptions?",
 	    MakeFinalizeProcess<TransformSimilarityErpSapMaterialsExpr>));
 	c.push_back(GrammarChange::AddRule(
 	    "SimilarityErpSapDescriptions <- 'SIMILARITY' 'ERP' SimilaritySqlFlag? 'SAP' 'DESCRIPTIONS' 'FROM' QualifiedName "

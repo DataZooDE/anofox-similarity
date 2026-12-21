@@ -961,7 +961,31 @@ unique_ptr<TableRef> AttrsSatisfyingBindReplace(ClientContext &context, TableFun
 	}
 	auto key = QuoteSQLStringLiteral(input.inputs[0].ToString());
 	auto &requirement = input.inputs[1];
-	auto req = "CAST(" + requirement.ToSQLString() + " AS " + requirement.type().ToString() + ")";
+	auto lang = r.Str("lang");
+	auto raw_unit_table = r.Str("unit_table");
+	string cte_sql;
+	string req;
+	if (requirement.type().id() == LogicalTypeId::VARCHAR) {
+		auto unit_table = r.Table("unit_table", "", {});
+		auto req_lit = QuoteSQLStringLiteral(requirement.ToString());
+		string req_expr;
+		if (!unit_table.empty()) {
+			auto lang_sql = lang.empty() ? string("NULL::VARCHAR") : QuoteSQLStringLiteral(lang);
+			req_expr = "parse_quantity(" + req_lit + ", " + lang_sql + ", (SELECT list(u) FROM " +
+			           QuotedIdentifier(unit_table) + " u))";
+		} else if (!lang.empty()) {
+			req_expr = "parse_quantity(" + req_lit + ", " + QuoteSQLStringLiteral(lang) + ")";
+		} else {
+			req_expr = "parse_quantity(" + req_lit + ")";
+		}
+		cte_sql = "WITH __req AS (SELECT " + req_expr + " AS r) ";
+		req = "__req.r";
+	} else {
+		if (!lang.empty() || !raw_unit_table.empty()) {
+			throw BinderException("attrs_satisfying: lang and unit_table apply when requirement is a text string");
+		}
+		req = "CAST(" + requirement.ToSQLString() + " AS " + requirement.type().ToString() + ")";
+	}
 	auto attrs = r.Table("attrs_table", "tree_attributes", {"tree_id", "node_id", "attr_id", "lo", "hi", "dimension"});
 	bool keyed = r.Has(attrs, "attr_key");
 	bool named = r.Has(attrs, "name");
@@ -980,7 +1004,7 @@ unique_ptr<TableRef> AttrsSatisfyingBindReplace(ClientContext &context, TableFun
 	    "(%s IS NOT NULL AND semantic_key(%s) = semantic_key(%s)) OR (%s IS NULL AND lower(%s) = lower(trim(%s)))",
 	    attr_key, attr_key, key, attr_key, name, key);
 	auto sql = StringUtil::Format(R"(
-		SELECT tree_id, node_id, attr_id, name, attr_key, value, s.score AS score, s.distance AS distance,
+		%sSELECT tree_id, node_id, attr_id, name, attr_key, value, s.score AS score, s.distance AS distance,
 		       s.rule AS rule, s.score >= 1 - 1e-9 AS satisfied
 		FROM (
 			SELECT CAST(a.tree_id AS VARCHAR) AS tree_id, CAST(a.node_id AS VARCHAR) AS node_id,
@@ -993,10 +1017,10 @@ unique_ptr<TableRef> AttrsSatisfyingBindReplace(ClientContext &context, TableFun
 			                                       dimension := CAST(a.dimension AS VARCHAR),
 			                                       unit := CASE WHEN a.dimension = 'currency' THEN %s END),
 			                       %s, %s, %s, %s) AS s
-			FROM %s a WHERE %s)
+			FROM %s a%s WHERE %s)
 		ORDER BY score DESC, tree_id, node_id, attr_id)",
-	    name, attr_key, unit, unit, unit, req, unit, opt("scale", false), opt("tol", true), opt("soft_band", true),
-	    opt("default_bound", false), QuotedIdentifier(attrs), match);
+	    cte_sql, name, attr_key, unit, unit, unit, req, unit, opt("scale", false), opt("tol", true), opt("soft_band", true),
+	    opt("default_bound", false), QuotedIdentifier(attrs), cte_sql.empty() ? "" : " CROSS JOIN __req", match);
 	return CoverageSubquery(sql, context, "attrs_satisfying");
 }
 
@@ -1005,17 +1029,26 @@ void RegisterAttrsSatisfying(ExtensionLoader &loader) {
 	auto dbl = LogicalType::DOUBLE;
 	RegisterCoverageTableFunction(
 	    loader, "attrs_satisfying", {vc, LogicalType::ANY}, {"attr_key", "requirement"}, AttrsSatisfyingBindReplace,
-	    {{"attrs_table", vc}, {"tol", dbl}, {"soft_band", dbl}, {"scale", vc}, {"default_bound", vc}},
+	    {{"attrs_table", vc},
+	     {"tol", dbl},
+	     {"soft_band", dbl},
+	     {"scale", vc},
+	     {"default_bound", vc},
+	     {"lang", vc},
+	     {"unit_table", vc}},
 	    "Which attributes satisfy a requirement: every row of attrs_table (default 'tree_attributes') whose attr_key "
 	    "equals attr_key after semantic_key (any release, IRDI or ECLASS IRI; rows without attr_key match by name, "
 	    "case-insensitively), checked with value_satisfies against requirement (a STRUCT such as parse_quantity("
-	    "'mindestens 7637,1 mA')): direction (at_least, at_most, within, equals), units and the dimension gate (5 V "
-	    "never satisfies 5 A). Returns tree_id, node_id, attr_id, name, attr_key, value (the offered value in base "
-	    "units), score, distance, rule and satisfied (score 1), best first. tol, soft_band, scale and default_bound "
-	    "as in value_satisfies; tol := 0, soft_band := 0 for hard limits. A unit- and direction-aware query over "
-	    "AAS data that the AAS Query Language does not offer.",
+	    "'mindestens 7637,1 mA'), or a VARCHAR parsed once via parse_quantity using optional lang and unit_table): "
+	    "direction (at_least, at_most, within, equals), units and the dimension gate (5 V never satisfies 5 A). "
+	    "Returns tree_id, node_id, attr_id, name, attr_key, value (the offered value in base units), score, distance, "
+	    "rule and satisfied (score 1), best first. tol, soft_band, scale and default_bound as in value_satisfies; "
+	    "tol := 0, soft_band := 0 for hard limits. lang and unit_table apply only when requirement is a VARCHAR. "
+	    "A unit- and direction-aware query over AAS data that the AAS Query Language does not offer.",
 	    {"SELECT tree_id, node_id, value FROM attrs_satisfying('0173-1#02-BAA120#008', parse_quantity('mindestens "
-	     "7637,1 mA', 'de')) WHERE satisfied;"},
+	     "7637,1 mA', 'de')) WHERE satisfied;",
+	     "SELECT tree_id, node_id, value FROM attrs_satisfying('0173-1#02-BAA120#008', 'mindestens 7637,1 mA', "
+	     "lang := 'de') WHERE satisfied;"},
 	    AAS_CATEGORIES);
 }
 

@@ -76,9 +76,10 @@ symbol or alias first, then by identifier; identifiers are compared with
   identifier is an error. An entry without dimension whose symbol is unknown is an error.
 - A row for a **known** symbol without a factor only attaches ids and aliases, also when it
   carries the quantity column (`('mA', '0173-1#05-AAA236#003', 'current')`); with another
-  dimension it is an error. It never redefines the unit with factor 1. An override with a factor
-  but no ids keeps the seed's codes, so `SELECT symbol, alias, unit_id, dimension, factor, "offset"
-  FROM quantity_units()` copied, edited and passed back still resolves `AMP`.
+  dimension it is an error. It never redefines the unit with factor 1. A same-dimension override
+  with a factor merges the seed's aliases and codes (so `Tage` and Rec-20 codes like `DAY`/`AMP`
+  are preserved even when `alias` or `unit_id` is omitted or NULL), while a different-dimension
+  override replaces the entry cleanly without carrying over old aliases or codes.
 - Identifiers never take part in free-text parsing: `parse_quantity('5 NEW')` is not 5 newtons.
 - An unknown identifier is never guessed: the value comes back unchanged with `dimension` NULL,
   and `validate_trees` reports `unknown_unit` for such attributes.
@@ -113,8 +114,9 @@ Worked examples of each rule, and why `tol`, `soft_band` and the scale are set a
 - `scale` defaults per dimension: linear for time, currency, percent and sound level, log
   otherwise; a non-positive value falls back to linear.
 - A limit of 0 uses an absolute distance and a strict score.
-- **Temperature** (stored in K) uses an absolute tolerance of 1 K and a soft band of 2.5 K;
-  its `distance` is in K. `tol` and `soft_band` do not apply.
+- **Temperature** (stored in K) uses a fixed absolute tolerance of `1 K` and soft band of `2.5 K`
+  unless hard limits (`tol := 0, soft_band := 0`) are specified; its `distance` is in K for the
+  limit rules (and a share for `within`/`point`).
 - `default_bound` gives an unqualified requirement a direction, typically the bound of its
   catalogue attribute template. A stated bound always wins.
 - Categorical values (`category` set) are rejected; use `compat_score`.

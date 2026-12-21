@@ -251,9 +251,9 @@ For the full 93-function lowering map (all clauses for Tiers 1–7), see
 ## The Five Smart Lowerings
 
 1. **`SIMILARITY GAPS` / `USING GAPS`:** appends `WHERE is_gap AND (value_score IS DISTINCT FROM 1 OR count_available < count_needed)` automatically (`FULL TRACE` disables the filter). **Warning:** never feed filtered `SIMILARITY GAPS` into `AAS COVERAGE RESULT`; `aas_coverage_result` averages `req_score` over its input rows and would omit passing requirements.
-2. **`UNITS tbl`:** expands to `(SELECT list(u) FROM tbl u)`.
+2. **`UNITS tbl`:** expands to `(SELECT list(u) FROM tbl u)` (on `AAS FIND`, lowers to `unit_table := 'tbl'` so `attrs_satisfying` parses the requirement once).
 3. **`AS NODES` / `AS ATTRIBUTES` / `AS RAW`:** `AS NODES` (default) projects `n.* EXCLUDE (attributes)`; `AS ATTRIBUTES` unnests attributes recursively; `AS RAW` returns the un-unnested `trees` list (drops `filename` on globs). Calling `AAS TREES ... AS NODES` and `AS ATTRIBUTES` separately parses files twice — stage once via `AS RAW` for large AASX folders.
-4. **String-literal auto-parse:** wraps string literals in `SIMILARITY SATISFIES` and `AAS FIND` inside `parse_quantity(<literal>[, <lang>[, <units>]])`. Literal-only: columns are not auto-parsed, and `LANG`/`UNITS` require a literal operand.
+4. **String-literal auto-parse:** wraps string literals in `SIMILARITY SATISFIES` and `AAS FIND` inside `parse_quantity(<literal>[, <lang>[, <units>]])` (except `AAS FIND ... UNITS tbl`, which passes the raw literal and `unit_table := 'tbl'` to `attrs_satisfying`). Literal-only: columns are not auto-parsed, and `LANG`/`UNITS` require a literal operand.
 5. **`EMBED JACCARD ... AS VECTORS`:** aggregates MinHash rows into `FLOAT[128]` via `array_agg(minhash_value ORDER BY seed)::FLOAT[128]`. Default when `AS` is omitted is `AS ROWS`.
 
 ## `SQL` Audit Mode (Debugging & 1.5.6 Export)
@@ -303,12 +303,19 @@ On DuckDB 1.5.6, `similarity` compiles to a no-op and `active_grammar_extensions
 exist. Use the portable functions directly (or export queries via `SIMILARITY <VERB> SQL` on
 2.0). See [DuckDB 1.5.6 / 2.0 Compatibility](../architecture/duckdb-compatibility.md).
 
+## Practical Notes
+
+- **Use `TEMP TABLE` or `VIEW`, not CTEs, for C++ table-function verbs:** Table-name parameters (such as `IN bom_items`, `FROM tree_nodes`, `UNITS eclass_units`) are looked up in the catalog, not against `WITH` CTEs. Materialize intermediate inputs with `CREATE TEMP TABLE` or `CREATE TEMP VIEW`.
+- **DuckDB 2.0 `JOIN ... NEAREST k BY SIMILARITY` self-join pitfall:** A trailing `WHERE a.id <> b.id` runs *after* `NEAREST k`, dropping the self-match and returning only `k - 1` rows. Pre-filter the right side (as in the `mat_sets` example above), and write `NEAREST k BY SIMILARITY (SIMILARITY SCORE ...)` rather than bare `SIMILARITY(a, b)` tuple syntax.
+- **`SAP BOM` column name:** `SIMILARITY ERP SAP BOM` returns `qty`; alias it as `qty AS quantity` before feeding the result into `BOM CONVERT ... TO COMPONENTS` or `bom_items`.
+- **Quoted identifiers:** Double-quoted table and column names with spaces, punctuation, or dots (`"my bom"`, `"a.b"`, `s1."a.b"`, `memory.s1.tbl.col`) are preserved end to end across grammar rules and catalog validation.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `Parser Error: syntax error at or near "SIMILARITY"` | Grammar not activated (off by default) or running on DuckDB 1.5.6 | Run `SET active_grammar_extensions = ['similarity'];` on DuckDB 2.0+, or use standard functions on 1.5.6 |
-| `Binder Error: Cannot extract field ... from expression "'50 mm'"` | `.field` bound to trailing literal inside `BaseExpression` | Parenthesize: `(SIMILARITY SATISFIES '50 mm' FOR 'at least 60 mm').score` |
+| `Binder Error: Cannot extract field ... from expression "'50 mm'"` | `.field` bound to trailing literal inside `PrefixExpression` | Parenthesize: `(SIMILARITY SATISFIES '50 mm' FOR 'at least 60 mm').score` |
 | Sibling extension syntax stops working after activating `similarity` | Used `SET current_dialect = 'similarity';` (exclusive slot) | Run `RESET current_dialect;` and use `SET active_grammar_extensions = ['similarity', 'scenario'];` |
 | German `'2.500 mA'` parsed as `2.5 mA` in `SIMILARITY SATISFIES` | Default language list includes `'en'` | Add `LANG 'de'` after `FOR <req>` |
 | `SIMILARITY GAPS` hides passing attributes of a failing item | Smart lowering #1 filters to failing rows by default | Add `FULL TRACE` at the end of the statement |

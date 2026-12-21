@@ -92,8 +92,9 @@ static const char *WL_KERNEL_SIMILARITY_MACRO = R"((material_a, material_b, iter
 						), 0)::DOUBLE AS total_intersection
 				)
 			SELECT CASE
-				WHEN material_a = material_b THEN 1.0
+				WHEN material_a IS NULL OR material_b IS NULL THEN NULL::DOUBLE
 				WHEN (SELECT total_a + total_b - total_intersection FROM totals) = 0 THEN 0.0
+				WHEN material_a = material_b THEN 1.0
 				ELSE (SELECT total_intersection FROM totals)
 				     / (SELECT total_a + total_b - total_intersection FROM totals)
 			END

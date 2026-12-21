@@ -21,7 +21,7 @@ namespace {
 //! A column name parameter: one identifier segment (validated, so quoting it is safe).
 void ValidateColumnName(const string &column, const string &param_name) {
 	ValidateSQLIdentifierPath(column, param_name);
-	if (column.find('.') != string::npos) {
+	if (SplitIdentifierPath(column).size() != 1) {
 		throw BinderException("Invalid identifier for %s: %s", param_name.c_str(), column.c_str());
 	}
 }
@@ -131,8 +131,8 @@ SearchParams ReadParams(ClientContext &context, TableFunctionBindInput &input, c
 //! The feature multiset CTE: one row per (entity, feature) with a summed,
 //! non-negative weight (NULL counts as 1); weight 1 when unweighted.
 string FeatureMultisetSQL(const SearchParams &p) {
-	auto entity = "\"" + p.entity_col + "\"";
-	auto feature = "\"" + p.feature_col + "\"";
+	auto entity = QuotedIdentifier(p.entity_col);
+	auto feature = QuotedIdentifier(p.feature_col);
 	auto table = QuotedIdentifier(p.feature_table);
 	if (!p.weighted) {
 		return StringUtil::Format("SELECT CAST(%s AS VARCHAR) AS entity_id, CAST(%s AS VARCHAR) AS feature_id, "
@@ -142,7 +142,7 @@ string FeatureMultisetSQL(const SearchParams &p) {
 	// Every row's weight is validated, including rows with a NULL entity or feature: the
 	// check is an uncorrelated scalar subquery over the whole table, so no filter is pushed
 	// below it, and the error names the offending row.
-	auto col = "CAST(\"" + p.weight_col + "\" AS DOUBLE)";
+	auto col = "CAST(" + QuotedIdentifier(p.weight_col) + " AS DOUBLE)";
 	auto where = StringUtil::Format("' (entity ' || coalesce(CAST(%s AS VARCHAR), 'NULL') || ', feature ' || "
 	                                "coalesce(CAST(%s AS VARCHAR), 'NULL') || ' in %s)'",
 	                                entity, feature, EscapeSQLStringLiteral(p.feature_table));

@@ -207,14 +207,14 @@ static unique_ptr<TableRef> FindSimilarMaterialsWLKernelBindReplace(ClientContex
 		WITH RECURSIVE
 			all_dfs(material_id, component, depth) AS (
 				SELECT DISTINCT parent_id, child_id, 0
-				FROM query_table('%s')
+				FROM query_table(%s)
 				-- UNION (not UNION ALL): dedup (material_id, component, depth) so a dense/cyclic BOM
 				-- does not fan out into an O(nodes^4) walk-count explosion. The depth cap bounds depth;
 				-- UNION bounds width. COUNT(DISTINCT depth) downstream is unaffected by the dedup.
 				UNION
 				SELECT a.material_id, b.child_id, a.depth + 1
 				FROM all_dfs a
-				JOIN query_table('%s') b ON a.component = b.parent_id
+				JOIN query_table(%s) b ON a.component = b.parent_id
 				-- Produce depths 0..(iterations-1), capped at depth 4 (5 levels), so this matches the
 				-- wl_kernel_similarity scalar macro's bounded wl_fingerprint expansion exactly.
 				WHERE a.depth < LEAST(%lld - 1, 4)
@@ -249,7 +249,8 @@ static unique_ptr<TableRef> FindSimilarMaterialsWLKernelBindReplace(ClientContex
 			),
 			filtered AS (SELECT * FROM scored WHERE similarity >= %.17g)
 		)",
-	                                bom_table, bom_table, iterations, q.QueriesSQL(), q.Matches("f.material_id", "q"),
+	                                QuoteSQLStringLiteral(bom_table), QuoteSQLStringLiteral(bom_table), iterations,
+	                                q.QueriesSQL(), q.Matches("f.material_id", "q"),
 	                                pairs, min_similarity) +
 	             TopK(q, "material_id, similarity", "filtered", "similarity DESC, material_id", k);
 	return ParseSubquery(sql, context, "Failed to parse find_similar_materials_wl_kernel query");
@@ -285,7 +286,7 @@ static unique_ptr<TableRef> ColdStartAnalogsBindReplace(ClientContext &context, 
 			movement_rows AS (
 				SELECT material_id, movement_date, quantity,
 				       SUM(quantity) OVER (PARTITION BY material_id, DATE_TRUNC('week', movement_date)) AS week_net
-				FROM query_table('%s')
+				FROM query_table(%s)
 			),
 			material_history AS (
 				SELECT
@@ -317,7 +318,7 @@ static unique_ptr<TableRef> ColdStartAnalogsBindReplace(ClientContext &context, 
 				  AND COALESCE(mh.history_months, 0) >= %lld
 			)
 		)",
-	                                                                                           movements_table,
+	                                                                                           QuoteSQLStringLiteral(movements_table),
 	                                                                                           min_similarity,
 	                                                                                           min_history_months) +
 	             TopK(q,

@@ -203,7 +203,7 @@ static unique_ptr<TableRef> ComputeJaccardEmbeddingsBindReplace(ClientContext &c
 					parent_id AS material_id,
 					COUNT(DISTINCT child_id)::INTEGER AS num_components,
 					list(DISTINCT child_id ORDER BY child_id) AS components
-				FROM query_table('%s')
+				FROM query_table(%s)
 				-- Ignore NULL parent/child rows: a stray NULL child would otherwise perturb the
 				-- MinHash so two materials with identical real component sets get different vectors.
 				WHERE parent_id IS NOT NULL AND child_id IS NOT NULL
@@ -231,7 +231,7 @@ static unique_ptr<TableRef> ComputeJaccardEmbeddingsBindReplace(ClientContext &c
 		FROM minhash_by_seed
 		ORDER BY material_id, seed
 	)",
-	                                bom_table);
+	                                QuoteSQLStringLiteral(bom_table));
 
 	return ParseSubquery(sql, context, "Failed to parse compute_jaccard_embeddings query");
 }

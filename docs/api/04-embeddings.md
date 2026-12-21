@@ -60,9 +60,10 @@ check_statistics_freshness()
   match in either form. Several MAKT rows per `(matnr, spras)` collapse to one description; a MAKT
   without `maktg` is an error.
 - **`anofox_forecast`**: `INSTALL anofox_forecast FROM community; LOAD anofox_forecast;` first.
-  Without it `compute_transactional_embeddings` says to install and load it; with a build that has
-  no `anofox_fcst_ts_features_agg` it says to update it. `recompute_embedding_statistics` and
-  `extract_ts_features` fail at bind time with a catalog error naming that aggregate.
+  Without it `compute_transactional_embeddings`, `extract_ts_features`,
+  `recompute_embedding_statistics` and `compute_domain_specific_statistics` raise an actionable
+  `BinderException` telling you to install and load it; with a build that has no
+  `anofox_fcst_ts_features_agg` they tell you to update it.
 - **Movements** need `material_id, movement_date, quantity`; `movement_type` (SAP `bwart`) is
   optional, without it positions 92 and 93 are 0. The time-series features (0-29) read the
   positive quantities as a weekly series, zero-filled between a material's first and last week;
@@ -77,11 +78,13 @@ check_statistics_freshness()
   at least 30 rows, the newest updated within 7 days; `last_updated` is NULL without statistics.
 - **`compute_fused_embeddings`** reads the fixed `material_embeddings` table (no table parameter);
   the column is `combined_embedding`, and `fusion_weights` reports the normalised weights as `FLOAT`.
-  Weights need not sum to 1. A modality with weight 0 may be NULL; a positive weight on a NULL
-  vector gives NULL.
+  Weights need not sum to 1, and negative or non-finite weights raise an error
+  (`weights must be finite and non-negative`). A modality with weight 0 may be NULL; a positive weight
+  on a NULL vector gives NULL.
 - **`fuse_embeddings`** takes `FLOAT[256]`, `FLOAT[384]`, `FLOAT[128]` and a weights STRUCT; a list
   of another length is a cast error (`Cannot cast list with length 2 to array with length 256`),
-  not NULL. All weights 0 gives NULL.
+  not NULL. Negative or non-finite weights raise an error (`weights must be finite and non-negative`);
+  all weights 0 gives NULL.
 - **`compute_jaccard_embeddings`** returns rows; aggregate them in seed order into the `FLOAT[128]`
   `jaccard_embedding` and compare with `minhash_similarity`, never with cosine or L2:
 
@@ -236,7 +239,7 @@ SELECT * FROM compute_jaccard_embeddings(bom_table := 'sap_stpo');
 
 ### `extract_ts_features`
 
-*Table macro*
+*Table function*
 
 The 30 time-series features of the transactional embedding per material, from anofox_forecast's anofox_fcst_ts_features_agg over the weekly series of positive quantities (zero-filled between the first and last week in the window). Returns (material_id, features STRUCT) with stable field names; NaN and infinite values (short histories) are NULL. A material needs min_observations movements. 'batch_size' and 'batch_offset' page through large material sets; NULL batch_size means all of them. Needs anofox_forecast (INSTALL/LOAD anofox_forecast FROM community).
 
@@ -252,7 +255,7 @@ SELECT * FROM extract_ts_features(movements_table := 'goods_movements', time_win
 
 ### `recompute_embedding_statistics`
 
-*Table macro*
+*Table function*
 
 Recomputes the statistics compute_transactional_embeddings normalises with: one row per feature it reads (positions 0-29 from extract_ts_features, 92-97 from compute_domain_specific_statistics), mean and standard deviation over the finite values. Store them: INSERT OR REPLACE INTO transactional_embedding_statistics SELECT *, now(), 1 FROM recompute_embedding_statistics(). 'time_window_days' is the historical window and 'min_observations' the minimum movements a material needs. Needs anofox_forecast.
 
@@ -284,7 +287,7 @@ SELECT * FROM check_statistics_freshness();
 
 ### `compute_domain_specific_statistics`
 
-*Table macro*
+*Table function*
 
 Statistics of the six ERP features of the transactional embedding (positions 92-97): share of movement type 261, share of reversals (262, 602), weekend share, weekday concentration, lifecycle trend strength and growth. Counts movements of either sign; movement_type is optional (shares 0 without it). Part of recompute_embedding_statistics. Needs anofox_forecast for the lifecycle features.
 
