@@ -1,4 +1,4 @@
-# name: test/sql/peg_dialect/similarity_aas_erp_embed.test
+# name: test/sql_peg/similarity_aas_erp_embed.test_peg
 # description: Tiers 6 & 7: [SIMILARITY] AAS pipelines (TREES/ISSUES/QUALITY/HIERARCHY/
 #              FIND/EXPORT/COVERAGE RESULT/SUGGEST SEMANTIC ID), ERP SAP & D365 transforms,
 #              EMBED JACCARD AS VECTORS/ROWS + TEXTUAL/FUSED/TRANSACTIONAL/TS FEATURES/

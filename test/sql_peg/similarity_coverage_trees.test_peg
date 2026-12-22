@@ -1,4 +1,4 @@
-# name: test/sql/peg_dialect/similarity_coverage_trees.test
+# name: test/sql_peg/similarity_coverage_trees.test_peg
 # description: Tier 3 coverage matching & property trees (all 9 functions + JSON loading
 #              with AS NODES / AS ATTRIBUTES / AS RAW, SIMILARITY GAPS auto-filter vs
 #              FULL TRACE, UNITS tbl wrapping, hybrid COVER / SIMILARITY COVER aliases,

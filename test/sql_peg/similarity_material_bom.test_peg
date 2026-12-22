@@ -1,4 +1,4 @@
-# name: test/sql/peg_dialect/similarity_material_bom.test
+# name: test/sql_peg/similarity_material_bom.test_peg
 # description: Tier 1 inline expressions (all 32 scalars/macros), Tier 2 material search,
 #              predecessors, cold-start analogs, BOM traversal/conversion (both full
 #              SIMILARITY BOM ... and short BOM ... aliases), SQL audit mode, and an

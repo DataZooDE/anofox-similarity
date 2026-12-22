@@ -1,4 +1,4 @@
-# name: test/sql/peg_dialect/similarity_grammar_activation.test
+# name: test/sql_peg/similarity_grammar_activation.test_peg
 # description: PEG grammar & dialect activation, discovery, reset, contextual-keyword
 #              non-regression, standard SQL coexistence, and DuckDB 2.0 NEAREST BY composition.
 # group: [peg_dialect]

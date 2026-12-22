@@ -21,9 +21,13 @@ endif()
 if(EXISTS "${ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR}/src/include/duckdb/parser/grammar_extension.hpp"
    AND EXISTS "${ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR}/src/include/duckdb/parser/peg/dialect_extension.hpp")
     add_definitions(-DANOFOX_SIMILARITY_HAS_PEG_GRAMMAR=1)
+    set_property(GLOBAL PROPERTY ANOFOX_SIMILARITY_HAS_PEG_GRAMMAR 1)
 else()
     add_definitions(-DANOFOX_SIMILARITY_HAS_PEG_GRAMMAR=0)
+    set_property(GLOBAL PROPERTY ANOFOX_SIMILARITY_HAS_PEG_GRAMMAR 0)
 endif()
+set_property(GLOBAL PROPERTY ANOFOX_SIMILARITY_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+set_property(GLOBAL PROPERTY ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR "${ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR}")
 
 # Optional: Find OpenVINO for textual embeddings support
 find_package(OpenVINO QUIET)
@@ -152,3 +156,26 @@ install(
   EXPORT "${DUCKDB_EXPORT_SET}"
   LIBRARY DESTINATION "${INSTALL_LIB_DIR}"
   ARCHIVE DESTINATION "${INSTALL_LIB_DIR}")
+
+# DuckDB 2.0+ PEG grammar tests live under test/sql_peg/*.test_peg rather than
+# test/sql/*.test so DuckDB v1.5.6 auto-discovery (including community-extensions'
+# `make test_release`) never runs them where active_grammar_extensions is absent.
+# Mirroring anofox-scenario, defer attachment to DuckDB's `unittest` target.
+if(NOT EMSCRIPTEN AND NOT CMAKE_VERSION VERSION_LESS "3.19")
+    file(GLOB ANOFOX_SIMILARITY_CPP_TESTS ${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/*.cpp)
+    set_property(GLOBAL PROPERTY ANOFOX_SIMILARITY_CPP_TESTS ${ANOFOX_SIMILARITY_CPP_TESTS})
+    function(anofox_similarity_add_cpp_tests)
+        get_property(sources GLOBAL PROPERTY ANOFOX_SIMILARITY_CPP_TESTS)
+        get_property(ext_src_dir GLOBAL PROPERTY ANOFOX_SIMILARITY_SOURCE_DIR)
+        get_property(duckdb_src_dir GLOBAL PROPERTY ANOFOX_SIMILARITY_DUCKDB_SOURCE_DIR)
+        get_property(has_peg GLOBAL PROPERTY ANOFOX_SIMILARITY_HAS_PEG_GRAMMAR)
+        if(TARGET unittest AND sources)
+            target_sources(unittest PRIVATE ${sources})
+            target_include_directories(unittest PRIVATE "${duckdb_src_dir}/test/sqlite")
+            target_compile_definitions(unittest PRIVATE
+                ANOFOX_SIMILARITY_SOURCE_DIR="${ext_src_dir}"
+                ANOFOX_SIMILARITY_HAS_PEG_GRAMMAR=${has_peg})
+        endif()
+    endfunction()
+    cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL anofox_similarity_add_cpp_tests)
+endif()

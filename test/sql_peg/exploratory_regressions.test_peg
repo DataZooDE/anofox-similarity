@@ -1,4 +1,4 @@
-# name: test/sql/peg_dialect/exploratory_regressions.test
+# name: test/sql_peg/exploratory_regressions.test_peg
 # description: Red-phase TDD regressions for exploratory audit findings (Bucket 1 PEG syntax
 #              fixes + PEG-level coverage of Bucket 2 core engine fixes).
 # group: [peg_dialect]

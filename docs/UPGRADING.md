@@ -4,6 +4,16 @@
 
 [API index](API_REFERENCE.md) · [Conventions](api/00-conventions.md)
 
+## v2026.12.22: DuckDB 1.5.6 community-extensions packaging fix & docs refresh
+
+No SQL or API changes. Patch release fixing DuckDB v1.5.6 (`variegata`) test discovery in
+`duckdb/community-extensions` and refreshing the README and architecture overview graphic.
+
+| Area | Change |
+|---|---|
+| Test packaging | Moved the 6 DuckDB 2.0+ PEG dialect suites from `test/sql/peg_dialect/*.test` to `test/sql_peg/*.test_peg` and run them through `test/cpp/test_peg_syntax.cpp` gated by `ANOFOX_SIMILARITY_HAS_PEG_GRAMMAR` (matching `anofox-scenario`). `make test_release` on DuckDB v1.5.6 no longer attempts to execute `SET active_grammar_extensions = ['similarity'];`. |
+| Docs & visuals | Uncluttered `docs/assets/architecture-overview.svg` and rewrote `README.md` in DuckDB 2.0 PEG-first style with a dedicated DuckDB 1.5.6 portable surface section. |
+
 ## v2026.12.21: composable similarity SQL dialect (DuckDB 2.0) and exploratory hardening
 
 The DuckDB 2.0+ `similarity` PEG SQL dialect is opt-in (`SET active_grammar_extensions = ['similarity']`) and lowers strictly onto the existing 93 functions, with zero reserved keywords and zero runtime changes when inactive. Existing SQL continues to run on DuckDB 1.5.6 and 2.0.1. Review these hardening and ergonomics changes:

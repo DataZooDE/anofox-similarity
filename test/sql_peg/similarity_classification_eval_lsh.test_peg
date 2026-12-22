@@ -1,4 +1,4 @@
-# name: test/sql/peg_dialect/similarity_classification_eval_lsh.test
+# name: test/sql_peg/similarity_classification_eval_lsh.test_peg
 # description: Tiers 4 & 5: CLASSIFY, FLOOR, REVIEW QUEUE/APPLY/UNCERTAIN, EVALUATE
 #              RANKING/CALIBRATION/THRESHOLD/BOOTSTRAP, FIT COVERAGE WEIGHTS,
 #              INDEX MINHASH/BANDS, CLUSTER, SQL audit mode, and an end-to-end

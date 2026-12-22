@@ -75,6 +75,19 @@ By contrast, on a writable database, `LOAD anofox_similarity` creates the embedd
 functions work on a read-only database except `compute_fused_embeddings` and
 `compute_transactional_embeddings` (see [conventions](../api/00-conventions.md#read-only-databases)).
 
+## PEG Test Packaging (`test/sql_peg/*.test_peg`)
+
+DuckDB v1.5.6 `make test_release` (including `duckdb/community-extensions`'s `build_variegata`
+job) auto-globs every `test/sql/**/*.test` file, ignoring custom `Makefile` filters. All DuckDB
+2.0+ PEG dialect tests therefore live outside `test/sql/` in `test/sql_peg/*.test_peg` and are
+executed by `test/cpp/test_peg_syntax.cpp` (attached to `unittest` via `cmake_language(DEFER ...)`
+in `CMakeLists.txt`, matching `anofox-scenario`):
+
+- On DuckDB 2.0+ (`ANOFOX_SIMILARITY_HAS_PEG_GRAMMAR=1`), all 6 `test/cpp/peg_*` Catch2 cases run
+  the `.test_peg` files through `SQLLogicTestRunner`.
+- On DuckDB 1.5.6 (`ANOFOX_SIMILARITY_HAS_PEG_GRAMMAR=0`), `test/cpp/peg_syntax_skipped` passes
+  cleanly with `SUCCEED`.
+
 ## Verification Gate (`scripts/check_doc_snippets.py`)
 
 `scripts/check_doc_snippets.py` checks `README.md`, `docs/guides/*.md`, `docs/concepts/*.md`,
