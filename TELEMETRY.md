@@ -21,6 +21,9 @@ export DATAZOO_DISABLE_TELEMETRY=1        -- environment (1|true|yes)
 SET anofox_telemetry_enabled = false;   -- DuckDB setting (per session)
 ```
 
+With `enable_external_access = false` the extension sends no telemetry either, whether the setting was made when the
+database was opened or later.
+
 > [!IMPORTANT]
 > Use the **environment variable** to suppress *everything*, including the single
 > `extension_loaded` event. That event is emitted while the extension loads — before any SQL

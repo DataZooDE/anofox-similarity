@@ -33,7 +33,7 @@
 #include "modules/similarity_grammar.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/connection.hpp"
-#include "telemetry.hpp"
+#include "telemetry_duckdb.hpp"
 #include "anofox_similarity_banner.hpp"
 
 // Deliberately outside namespace duckdb: the banner library is DuckDB-agnostic
@@ -104,6 +104,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterTelemetryOptions(loader);
 
 	// Initialize and capture extension load
+	// Before any event: none is sent while enable_external_access is false.
+	FollowExternalAccess(loader.GetDatabaseInstance());
 	auto &telemetry = PostHogTelemetry::Instance();
 
 	std::string version;
